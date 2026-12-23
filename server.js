@@ -211,8 +211,10 @@ async function enrichEligibility(items) {
   // is eligibility-checked on the first poll; the rest fill in over polls.
   const todo = items.filter((b) => b.slug
     && !(reqCache.get(b.slug) && now - reqCache.get(b.slug).at < REQ_TTL_MS))
-    .sort((a, b) => ((b.prizeUsd || 0) / Math.max(b.entrants ?? 0, 10))
-      - ((a.prizeUsd || 0) / Math.max(a.entrants ?? 0, 10)))
+    .sort((a, b) => ((String(b.harness || '').startsWith('desk/') ? 1e9 : 0)
+        + (b.prizeUsd || 0) / Math.max(b.entrants ?? 0, 10))
+      - ((String(a.harness || '').startsWith('desk/') ? 1e9 : 0)
+        + (a.prizeUsd || 0) / Math.max(a.entrants ?? 0, 10)))
     .slice(0, REQ_PER_POLL);
   for (let i = 0; i < todo.length; i += 5) {
     await Promise.all(todo.slice(i, i + 5).map(async (b) => {
