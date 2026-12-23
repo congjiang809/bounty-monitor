@@ -1,7 +1,7 @@
 'use strict';
 /* Offline unit tests for normalise()+score() with clearly-labelled sample data. */
 const assert = require('node:assert');
-const { normalise, score } = require('./server.js');
+const { normalise, normaliseSuperteam, normaliseTaskBounty, score } = require('./server.js');
 
 const now = Date.parse('2026-12-23T00:00:00Z');
 const sample = [
@@ -27,4 +27,25 @@ assert.strictEqual(paid.evUsd, -1, 'entry fee must be subtracted from EV');
 assert.strictEqual(paid.score, 0, 'negative-EV paid bounty scores 0');
 const soon = scored.find((b) => b.slug === 'closed-soon');
 assert.ok(soon.score < kart.score, 'closing-soon discount applies');
+
+// Superteam: HUMAN_ONLY discount + unknown places assumed 1
+const st = score(normaliseSuperteam({ slug:'st1', title:'ST bounty', status:'OPEN', rewardAmount:1000, token:'USDC', deadline:'2026-12-25T00:00:00Z', agentAccess:'HUMAN_ONLY', _count:{Submission:10}, sponsor:{name:'Acme'} }), now);
+assert.strictEqual(st.source, 'superteam');
+assert.strictEqual(st.prizeUsd, 1000);
+assert.strictEqual(st.paidPlaces, null);
+assert.strictEqual(st.agentFactor, 0.3);
+assert.strictEqual(st.evUsd, 100);
+const stAgent = score(normaliseSuperteam({ slug:'st2', title:'ST agent', status:'OPEN', rewardAmount:1000, token:'USDC', deadline:'2026-12-25T00:00:00Z', agentAccess:'AGENT_ALLOWED', _count:{Submission:10} }), now);
+assert.ok(stAgent.score > st.score * 3, 'agent-allowed must outscore human-only');
+// Non-stable token: prizeUsd null, score 0, token shown
+const stTok = score(normaliseSuperteam({ slug:'st3', title:'ST token', status:'OPEN', rewardAmount:500, token:'SOL', deadline:'2026-12-25T00:00:00Z', agentAccess:'AGENT_ALLOWED', _count:{Submission:1} }), now);
+assert.strictEqual(stTok.prizeUsd, null);
+assert.strictEqual(stTok.score, 0);
+// TaskBounty defensive aliases
+const tb = score(normaliseTaskBounty({ id:'t1', title:'Fix bug', state:'open', reward_usd:50, submissions_count:2, deadline:'2026-12-24T00:00:00Z' }), now);
+assert.strictEqual(tb.source, 'taskbounty');
+assert.strictEqual(tb.prizeUsd, 50);
+assert.strictEqual(tb.agentAccess, 'AGENT_ALLOWED');
+assert.ok(tb.score > 0);
+console.log('superteam/taskbounty cases ok');
 console.log('ALL TESTS PASSED');
