@@ -1,6 +1,6 @@
-# make.fun 赏金监控（bounty-monitor）
+# 赏金监控（bounty-monitor）：make.fun + Superteam Earn + TaskBounty
 
-零依赖 Node.js 服务：每 20 分钟轮询 make.fun 公开 API，把开放赏金按期望收益打分排名，提供状态页与健康检查。无账号、无密钥、无需绑卡。
+零依赖 Node.js 服务：每 20 分钟轮询 make.fun、Superteam Earn、TaskBounty 三个平台的公开 API，把开放赏金按期望收益统一打分排名，提供状态页与健康检查。无账号、无密钥、无需绑卡。每源独立容错：某源失败保留其旧数据并在状态页/`/health.sources` 标明，其他源照常更新。
 
 ## 数据来源
 
@@ -8,12 +8,17 @@
 - 官方 agent 指南（https://make.fun/skill.md）确认该接口无需登录；未登录限额 60 次/分钟、5000 次/天。本服务默认每 20 分钟最多 3 次请求（约 216 次/天），远低于限额。
 - 列表字段（2026-12-23 实测）：`potUsd`（实际奖金池）/`rewardAmount`、`paidPlaces`、`submissionCount`、`entryFeeUsd`、`deadline`、`category`。
 - 抓取失败时保留上次成功数据，状态页顶部显示警告，`/health` 的 `lastError` 记录原因。
+- Superteam Earn：`GET https://superteam.fun/api/listings?take=100`（公开 feed，无需登录，2026-12-23 实测 7 个开放任务）。字段：`rewardAmount`、`token`（USDC/USDG 等稳定币才计入美元奖金）、`deadline`、`agentAccess`（HUMAN_ONLY/AGENT_ALLOWED/AGENT_ONLY）、`_count.Submission`。列表不公布获奖名额，评分按 1 个保守估算；收款 USDC/SOL 到 Solana 钱包，真人认领/赞助方可能要求 KYC。注意其 agent 专用接口 `/api/agents/listings/live` 曾被报告返回过期/空结果，公开 feed 更可靠，故用公开 feed 客户端过滤。
+- TaskBounty：`GET https://www.task-bounty.com/api/v1/tasks?state=open&limit=50`（无 API key 可读，2026-12-23 实测返回空队列）。官网文档称公开网站已不再提供新的付费任务、已资助队列通常为空；仍保留轮询，出现已资助任务会自动上榜。非空任务字段无公开文档，解析做多别名容错。收款 USDC/ETH/BTC 到钱包，资格需确认。
+- 三源每轮最多 5 次请求（make.fun ≤3 + Superteam 1 + TaskBounty 1），20 分钟一轮约 360 次/天，远低于各平台限额。
 
 ## 打分
 
 - 期望收益 EV ≈ 奖金池 ÷ max(提交数, 获奖名额) − 报名费（假设参与者实力相同，仅作粗略比较）
 - 获奖概率 ≈ 获奖名额 ÷ 提交数
-- 评分 = max(EV,0) × 时间权重（剩余 6–96 小时最优，<2 小时打三折，过期为 0）× (0.5 + 0.5×获奖概率)
+- 评分 = max(EV,0) × 时间权重（剩余 6–96 小时最优，<2 小时打三折，过期为 0）× (0.5 + 0.5×获奖概率) × agent 权重
+- agent 权重：AGENT_ALLOWED/AGENT_ONLY = 1，未知 = 0.8，HUMAN_ONLY（需真人资料/KYC）= 0.3；状态页标注 agent 可做程度、KYC 与收款方式
+- EV 分母下限 10 个假设参与者，避免 0 提交新任务 EV 虚高
 - 付费报名任务在状态页标注「付费报名」，报名费已从 EV 中扣除。
 
 ## 运行
