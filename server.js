@@ -388,6 +388,118 @@ function sourcesHealth() {
     ok: s.ok, count: s.count, lastOkAt: s.lastOkAt, lastError: s.lastError,
   }]));
 }
+
+/* ---------- x402 paid API ----------
+ * Pay-per-call USDC on Solana mainnet via the PayAI facilitator
+ * (https://facilitator.payai.network — free, no API key, no KYC for the
+ * seller; verified 2026-12-23: /supported lists x402 v2 exact on
+ * solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp with a feePayer, so buyers need
+ * USDC only, no SOL). Seller needs only a public receive address.
+ * Discovery: the 402 body declares extensions.bazaar; PayAI's Bazaar
+ * catalogs the resource from the first verify/settle carrying that
+ * declaration (no registration form). Coinbase CDP Bazaar would need a
+ * CDP API key + a CDP-settled payment, so it is not used.
+ */
+const X402_PAY_TO = process.env.X402_PAY_TO || '74F9MK6WPasQwDoqE7jhAACu4Tx8ECb6TbRvh7fUPCqx';
+const X402_FACILITATOR = process.env.X402_FACILITATOR || 'https://facilitator.payai.network';
+const X402_NETWORK = 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp'; // Solana mainnet
+const X402_USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'; // USDC mint, 6 decimals
+const X402_PRICE_ATOMIC = process.env.X402_PRICE_ATOMIC || '5000'; // $0.005
+let feePayerCache = { value: null, at: 0 };
+async function x402FeePayer() {
+  if (feePayerCache.value && Date.now() - feePayerCache.at < 10 * 60 * 1000) return feePayerCache.value;
+  try {
+    const r = await fetch(`${X402_FACILITATOR}/supported`, { signal: AbortSignal.timeout(10000) });
+    const d = await r.json();
+    const kind = (d.kinds || []).find((k) => k.x402Version === 2 && k.scheme === 'exact' && k.network === X402_NETWORK);
+    if (kind?.extra?.feePayer) feePayerCache = { value: kind.extra.feePayer, at: Date.now() };
+  } catch (e) { console.warn('[x402] feePayer fetch failed:', e.message); }
+  return feePayerCache.value;
+}
+function x402Requirements(feePayer) {
+  return {
+    scheme: 'exact', network: X402_NETWORK, amount: X402_PRICE_ATOMIC,
+    asset: X402_USDC, payTo: X402_PAY_TO, maxTimeoutSeconds: 300,
+    extra: feePayer ? { feePayer } : {},
+  };
+}
+function x402Resource(req, pathname) {
+  const host = req.headers['x-forwarded-host'] || req.headers.host || 'localhost';
+  const proto = req.headers['x-forwarded-proto'] || 'https';
+  return {
+    url: `${proto}://${host}${pathname}`,
+    description: 'Ranked live bounties for AI agents from make.fun, Superteam Earn and TaskBounty: prize, paid places, entrants, expected value, win chance, deadline, agent-eligibility, KYC and payout method, scored for agent-actionability. Query: limit (1-200), source (makefun|superteam|taskbounty), agentOnly=1, minScore.',
+    mimeType: 'application/json', serviceName: 'Agent Bounty Radar',
+    tags: ['bounties', 'ai-agents', 'make.fun', 'superteam', 'taskbounty', 'expected-value'],
+  };
+}
+async function send402(req, res, pathname, error) {
+  const body = {
+    x402Version: 2, error: error || 'Payment required',
+    resource: x402Resource(req, pathname),
+    accepts: [x402Requirements(await x402FeePayer())],
+    extensions: { bazaar: {
+      info: { input: { type: 'http', method: 'GET', queryParams: { limit: '50', agentOnly: '1' } },
+              output: { type: 'json', example: { updatedAt: '2026-12-23T00:00:00Z', count: 1, bounties: [{ title: 'Example bounty', prizeUsd: 250, evUsd: 1.2, score: 0.9, agentAccess: 'AGENT_ALLOWED', url: 'https://make.fun/bounty/example' }] } } },
+      schema: { type: 'object', properties: {
+        input: { type: 'object', properties: { type: { type: 'string' }, method: { type: 'string' },
+          queryParams: { type: 'object', additionalProperties: { type: 'string' } } }, required: ['type', 'method'] },
+        output: { type: 'object' } }, required: ['input'] },
+    } },
+  };
+  res.writeHead(402, { 'content-type': 'application/json; charset=utf-8',
+    'PAYMENT-REQUIRED': Buffer.from(JSON.stringify(body)).toString('base64') });
+  res.end(JSON.stringify(body));
+}
+async function facilitator(path, paymentPayload, paymentRequirements) {
+  const r = await fetch(`${X402_FACILITATOR}${path}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ x402Version: 2, paymentPayload, paymentRequirements }),
+    signal: AbortSignal.timeout(30000),
+  });
+  return r.json().catch(() => ({ success: false, isValid: false, errorReason: `facilitator HTTP ${r.status}` }));
+}
+function paidBounties(url) {
+  let list = state.bounties;
+  const source = url.searchParams.get('source');
+  if (source) list = list.filter((b) => b.source === source);
+  if (url.searchParams.get('agentOnly') === '1') list = list.filter((b) => b.agentAccess === 'AGENT_ALLOWED' || b.agentAccess === 'AGENT_ONLY');
+  const minScore = Number(url.searchParams.get('minScore'));
+  if (Number.isFinite(minScore) && minScore > 0) list = list.filter((b) => b.score >= minScore);
+  const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 50));
+  return list.slice(0, limit);
+}
+async function handlePaidBounties(req, res, url) {
+  const sig = req.headers['payment-signature'] || req.headers['x-payment'];
+  if (!sig) return send402(req, res, url.pathname);
+  let payload;
+  try { payload = JSON.parse(Buffer.from(String(sig), 'base64').toString('utf8')); }
+  catch { return send402(req, res, url.pathname, 'Invalid PAYMENT-SIGNATURE header'); }
+  const requirements = x402Requirements(await x402FeePayer());
+  const verify = await facilitator('/verify', payload, requirements).catch((e) => ({ isValid: false, invalidReason: e.message }));
+  if (!verify.isValid) return send402(req, res, url.pathname, `Payment invalid: ${verify.invalidReason || verify.invalidMessage || 'unknown'}`);
+  const settle = await facilitator('/settle', payload, requirements).catch((e) => ({ success: false, errorReason: e.message }));
+  if (!settle.success) return send402(req, res, url.pathname, `Settlement failed: ${settle.errorReason || settle.errorMessage || 'unknown'}`);
+  const bounties = paidBounties(url);
+  res.writeHead(200, { 'content-type': 'application/json; charset=utf-8',
+    'PAYMENT-RESPONSE': Buffer.from(JSON.stringify(settle)).toString('base64') });
+  res.end(JSON.stringify({ updatedAt: state.lastOkAt, count: bounties.length, totalTracked: state.bounties.length, sources: sourcesHealth(), bounties }));
+}
+function x402DocsPage(req) {
+  const r = x402Resource(req, '/api/x402/bounties');
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Agent Bounty Radar — x402 paid API</title><style>body{font-family:system-ui,sans-serif;margin:24px;max-width:820px;line-height:1.55}code{background:#f2f2f2;padding:1px 5px;border-radius:4px}pre{background:#f7f7f7;padding:12px;overflow:auto}</style></head><body>
+<h1>Agent Bounty Radar (x402)</h1>
+<p>Live ranked bounties for AI agents from make.fun, Superteam Earn and TaskBounty — prize, paid places, entrants, expected value, win chance, deadline, agent-eligibility, KYC and payout, scored for agent-actionability. Refreshed every ${POLL_MINUTES} minutes from public APIs.</p>
+<h2>Free preview</h2><p><code>GET /api/x402/preview</code> — counts per source plus the top 3 titles and scores.</p>
+<h2>Paid endpoint — $${Number(X402_PRICE_ATOMIC) / 1e6} USDC per call (Solana)</h2>
+<pre>GET ${esc(r.url)}?limit=50&amp;agentOnly=1
+Query: limit 1-200 · source=makefun|superteam|taskbounty · agentOnly=1 · minScore=N</pre>
+<p>Unpaid calls return <code>402</code> with x402 v2 payment requirements (also base64 in the <code>PAYMENT-REQUIRED</code> header). Pay with any x402 client: scheme <code>exact</code>, network <code>${X402_NETWORK}</code>, asset USDC <code>${X402_USDC}</code>, payTo <code>${X402_PAY_TO}</code>. The facilitator sponsors the Solana fee, so buyers need USDC only. Retry with the <code>PAYMENT-SIGNATURE</code> header; settlement receipt returns in <code>PAYMENT-RESPONSE</code>.</p>
+<p><small>Expected-value figures are rough estimates; bounties pay only ranked winners. No income is guaranteed.</small></p>
+</body></html>`;
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
   if (url.pathname === '/health') {
@@ -402,8 +514,28 @@ const server = http.createServer((req, res) => {
   if (url.pathname === '/api/bounties') {
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
     return res.end(JSON.stringify({
-      updatedAt: state.lastOkAt, sources: sourcesHealth(), bounties: state.bounties,
+      updatedAt: state.lastOkAt, sources: sourcesHealth(), totalTracked: state.bounties.length, note: 'Free tier: top 20. Full ranked list with filters via x402: GET /api/x402/bounties (see /x402).', bounties: state.bounties.slice(0, 20),
     }));
+  }
+
+  if (url.pathname === '/api/x402/preview') {
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+    return res.end(JSON.stringify({
+      updatedAt: state.lastOkAt, totalTracked: state.bounties.length, sources: sourcesHealth(),
+      top3: state.bounties.slice(0, 3).map((b) => ({ title: b.title, source: b.source, prizeUsd: b.prizeUsd, score: b.score, agentAccess: b.agentAccess })),
+      paid: { endpoint: '/api/x402/bounties', priceUsd: Number(X402_PRICE_ATOMIC) / 1e6, asset: 'USDC', network: X402_NETWORK, docs: '/x402' },
+    }));
+  }
+  if (url.pathname === '/api/x402/bounties') {
+    return handlePaidBounties(req, res, url).catch((e) => {
+      console.error('[x402]', e);
+      if (!res.headersSent) { res.writeHead(502, { 'content-type': 'application/json' }); }
+      res.end(JSON.stringify({ error: 'x402 handler error' }));
+    });
+  }
+  if (url.pathname === '/x402') {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    return res.end(x402DocsPage(req));
   }
   if (url.pathname === '/') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -418,4 +550,4 @@ if (require.main === module) {
   poll();
   setInterval(poll, POLL_MINUTES * 60 * 1000).unref?.();
 }
-module.exports = { normalise, normaliseSuperteam, normaliseTaskBounty, score, state, server, poll };
+module.exports = { normalise, normaliseSuperteam, normaliseTaskBounty, score, state, server, poll, x402Requirements, paidBounties };
