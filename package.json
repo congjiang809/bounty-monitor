@@ -1,1 +1,14 @@
-{"description":"Monitor public make.fun bounties and rank them by expected value. Zero dependencies.","engines":{"node":">=18"},"name":"makefun-bounty-monitor","private":true,"scripts":{"start":"node server.js","test":"node test.js"},"type":"commonjs","version":"1.0.0"}
+{
+  "description": "Monitor public make.fun, Superteam Earn and TaskBounty bounties, ranked by expected value. Zero dependencies.",
+  "engines": {
+    "node": ">=18"
+  },
+  "name": "makefun-bounty-monitor",
+  "private": true,
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test.js"
+  },
+  "type": "commonjs",
+  "version": "2.0.0"
+}
