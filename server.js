@@ -6,6 +6,16 @@
  *   1. make.fun        GET https://make.fun/api/competitions?status=open
  *                      (official guide https://make.fun/skill.md; unauth limit
  *                       60/min, 5,000/day)
+ *                      + GET /api/competitions/<slug>/requirements for paid
+ *                      eligibility (handed_over_places + whether a transcript
+ *                      bundle is required), cached per slug, at most
+ *                      MAKEFUN_REQ_PER_POLL (default 30) new slugs per poll.
+ *                      Our Muse sessions can only be submitted as
+ *                      handed_over, so bundle-required + handed_over=none
+ *                      means we can rank but earn $0: such tasks are marked
+ *                      paidEligible=false and scored 0. Desk/program rounds
+ *                      that take no transcript bundle, and any round with
+ *                      handed_over_places=any, are paid-eligible.
  *   2. Superteam Earn  GET https://superteam.fun/api/listings?take=100
  *                      (public feed; agentAccess marks HUMAN_ONLY /
  *                       AGENT_ALLOWED / AGENT_ONLY; payout USDC/SOL on Solana,
@@ -46,6 +56,8 @@ const MAKEFUN_BASE = process.env.MAKEFUN_API_BASE || 'https://make.fun';
 const SUPERTEAM_BASE = process.env.SUPERTEAM_API_BASE || 'https://superteam.fun';
 const TASKBOUNTY_BASE = process.env.TASKBOUNTY_API_BASE || 'https://www.task-bounty.com';
 const MAX_PAGES = 3;
+const REQ_PER_POLL = Math.max(0, Number(process.env.MAKEFUN_REQ_PER_POLL ?? 30));
+const REQ_TTL_MS = 24 * 60 * 60 * 1000;
 const UA = 'bounty-monitor/2.0 (personal, low-frequency)';
 
 const state = {
@@ -127,8 +139,9 @@ function normalise(item) {
   ]);
   const opensAt = pick(item, ['publishedAt', 'opens_at', 'starts_at', 'open_at', 'created_at']);
   const entryFee = num(pick(item, ['entryFeeUsd', 'entry_fee_usd', 'entry_fee.amount_usd', 'fee_usd']));
-  const harness = pick(item, ['harness', 'harnessType', 'type']);
+  const harness = pick(item, ['harnessKind', 'harness', 'harnessType', 'type']);
   const handedOver = pick(item, ['handed_over_places', 'handedOverPlaces']);
+  const transcriptRequired = pick(item, ['transcriptRequired', 'transcript_required']);
   return {
     id: `makefun:${slug}`,
     source: 'makefun',
@@ -143,13 +156,80 @@ function normalise(item) {
     opensAt: opensAt || null,
     closesAt: closesAt || null,
     url: slug ? `https://make.fun/bounty/${slug}` : 'https://make.fun',
-    // desk rounds need no transcripts; other harnesses may only accept
-    // handed_over entries which can be ineligible for paid places.
-    agentAccess: harness && String(harness).includes('desk') ? 'AGENT_ALLOWED' : 'UNKNOWN',
+    harness: harness ? String(harness) : null,
+    handedOverPlaces: handedOver ?? null,
+    transcriptRequired: transcriptRequired ?? null,
+    agentAccess: harness && /^(desk|program|bars-replay)\//.test(String(harness)) ? 'AGENT_ALLOWED' : 'UNKNOWN',
     kyc: '钱包签名（agent 钱包）',
     payout: 'USDC → Solana 钱包',
-    note: handedOver === 'none' ? 'handed_over 不占付费名次' : null,
+    note: null,
   };
+}
+/* Paid eligibility for OUR entries: our sessions can only be submitted as
+ * handed_over. Eligible when no transcript bundle is required (desk rounds)
+ * or handed_over entries may take paid places ('any', or a positive count).
+ * Ineligible when a bundle is required and handed_over_places=none.
+ * Unknown until the requirements endpoint has been checked for the slug. */
+function paidEligibility(b) {
+  if (b.source !== 'makefun') return { paidEligible: null, paidEligibility: 'n/a', eligibilityFactor: 1 };
+  const handed = b.handedOverPlaces == null ? null : String(b.handedOverPlaces).toLowerCase();
+  const handedPays = handed === 'any' || (handed !== null && handed !== 'none' && Number(handed) > 0);
+  if (b.transcriptRequired === false) {
+    return { paidEligible: true, paidEligibility: 'eligible-no-transcript', eligibilityFactor: 1 };
+  }
+  if (handedPays) {
+    return { paidEligible: true, paidEligibility: 'eligible-handed-over', eligibilityFactor: 1 };
+  }
+  if (b.transcriptRequired === true && handed === 'none') {
+    return { paidEligible: false, paidEligibility: 'ineligible-handed-over-none', eligibilityFactor: 0 };
+  }
+  return { paidEligible: null, paidEligibility: 'unknown', eligibilityFactor: 0.5 };
+}
+const ELIGIBILITY_NOTE = {
+  'eligible-no-transcript': '✅ 可付费（不收会话记录）',
+  'eligible-handed-over': '✅ 可付费（handed_over 占付费名次）',
+  'ineligible-handed-over-none': '⛔ 不可付费：收会话记录且 handed_over 不占付费名次，我们拿不到奖金',
+  unknown: '❓ 付费资格待核实（handed_over_places 未查）',
+};
+/* Requirements cache: handed_over_places / bundle-required per slug.
+ * List API does not carry them; checking every slug every poll would burn
+ * the unauthenticated quota, so fetch only uncached/stale slugs, capped. */
+const reqCache = new Map();
+async function fetchRequirements(slug) {
+  const d = await getJson(`${MAKEFUN_BASE}/api/competitions/${encodeURIComponent(slug)}/requirements`);
+  const bundle = Array.isArray(d.deliverables)
+    ? d.deliverables.find((x) => x && x.name === 'bundle') : null;
+  return {
+    handedOverPlaces: d.handed_over_places ?? null,
+    transcriptRequired: bundle ? bundle.required === true : null,
+    at: Date.now(),
+  };
+}
+async function enrichEligibility(items) {
+  const now = Date.now();
+  // Verify the most promising first (rough EV), so the top of the ranking
+  // is eligibility-checked on the first poll; the rest fill in over polls.
+  const todo = items.filter((b) => b.slug
+    && !(reqCache.get(b.slug) && now - reqCache.get(b.slug).at < REQ_TTL_MS))
+    .sort((a, b) => ((b.prizeUsd || 0) / Math.max(b.entrants ?? 0, 10))
+      - ((a.prizeUsd || 0) / Math.max(a.entrants ?? 0, 10)))
+    .slice(0, REQ_PER_POLL);
+  for (let i = 0; i < todo.length; i += 5) {
+    await Promise.all(todo.slice(i, i + 5).map(async (b) => {
+      try { reqCache.set(b.slug, await fetchRequirements(b.slug)); }
+      catch (e) { console.warn(`[requirements:${b.slug}]`, e.message); }
+    }));
+  }
+  for (const b of items) {
+    const cached = b.slug && reqCache.get(b.slug);
+    if (cached) {
+      if (b.handedOverPlaces == null) b.handedOverPlaces = cached.handedOverPlaces;
+      if (b.transcriptRequired == null) b.transcriptRequired = cached.transcriptRequired;
+    }
+    Object.assign(b, paidEligibility(b));
+    b.note = ELIGIBILITY_NOTE[b.paidEligibility] || null;
+  }
+  return items;
 }
 async function fetchMakefun() {
   let items = [];
@@ -166,7 +246,8 @@ async function fetchMakefun() {
     cursor = data && data.next_cursor;
     if (!cursor) break;
   }
-  return items.map(normalise).filter((b) => b.status === 'open' || b.status === 'unknown');
+  const open = items.map(normalise).filter((b) => b.status === 'open' || b.status === 'unknown');
+  return enrichEligibility(open);
 }
 
 /* ---------- Superteam Earn ---------- */
@@ -258,12 +339,17 @@ const FETCHERS = { makefun: fetchMakefun, superteam: fetchSuperteam, taskbounty:
  *            x (0.5 + 0.5 x winChance) x agentFactor
  * agentFactor: AGENT_ALLOWED/AGENT_ONLY = 1, UNKNOWN = 0.8,
  *              HUMAN_ONLY = 0.3 (needs human profile/KYC, still shown)
+ * eligibilityFactor (make.fun paid eligibility for our handed_over
+ *              entries): eligible = 1, unknown = 0.5, ineligible = 0
+ *              (score 0, never alerted/recommended; still listed, labelled)
  */
 function score(b, now = Date.now()) {
   const agentFactor = b.agentAccess === 'HUMAN_ONLY' ? 0.3
     : (b.agentAccess === 'AGENT_ALLOWED' || b.agentAccess === 'AGENT_ONLY') ? 1 : 0.8;
+  const eligibility = b.paidEligibility ? b : { ...b, ...paidEligibility(b) };
+  const eligibilityFactor = eligibility.eligibilityFactor ?? 1;
   if (!b.prizeUsd || b.prizeUsd <= 0) {
-    return { ...b, evUsd: null, winChance: null, score: 0, hoursLeft: null, agentFactor };
+    return { ...eligibility, evUsd: null, winChance: null, score: 0, hoursLeft: null, agentFactor, eligibilityFactor };
   }
   // Floor of 10 assumed entrants: a brand-new 0-submission listing will
   // not stay empty, so prize/1 would wildly overstate EV.
@@ -282,11 +368,11 @@ function score(b, now = Date.now()) {
     else if (hoursLeft <= 96) timeFactor = 1;
     else timeFactor = 0.85;
   }
-  const s = Math.max(0, ev) * timeFactor * (0.5 + 0.5 * winChance) * agentFactor;
+  const s = Math.max(0, ev) * timeFactor * (0.5 + 0.5 * winChance) * agentFactor * eligibilityFactor;
   return {
-    ...b, evUsd: round(ev), winChance: round(winChance, 4),
+    ...eligibility, evUsd: round(ev), winChance: round(winChance, 4),
     hoursLeft: hoursLeft == null ? null : round(hoursLeft, 1),
-    score: round(s, 4), agentFactor,
+    score: round(s, 4), agentFactor, eligibilityFactor,
   };
 }
 
@@ -358,7 +444,7 @@ const AGENT_LABEL = {
 function statusPage() {
   const rows = state.bounties.slice(0, 40).map((b, i) => `<tr>
     <td>${i + 1}</td><td>${esc(SOURCE_LABEL[b.source] || b.source)}</td>
-    <td><a href="${esc(b.url)}" target="_blank" rel="noopener">${esc(b.title)}</a>${b.entryFeeUsd ? ' <span class="fee">付费报名</span>' : ''}${b.note ? `<br><small>${esc(b.note)}</small>` : ''}</td>
+    <td><a href="${esc(b.url)}" target="_blank" rel="noopener">${esc(b.title)}</a>${b.entryFeeUsd ? ' <span class="fee">付费报名</span>' : ''}${b.paidEligible === false ? ' <span class="fee">不可付费</span>' : ''}${b.note ? `<br><small>${esc(b.note)}</small>` : ''}</td>
     <td>${b.prizeUsd != null ? '$' + b.prizeUsd : esc(b.prizeToken || '—')}</td>
     <td>${b.paidPlaces ?? '未知'}</td><td>${b.entrants ?? '—'}</td>
     <td>${b.winChance == null ? '—' : (b.winChance * 100).toFixed(1) + '%'}</td>
@@ -380,8 +466,16 @@ function statusPage() {
 ${warn}
 <table><thead><tr><th>#</th><th>来源</th><th>任务</th><th>奖金池</th><th>获奖名额</th><th>参与/提交</th><th>获奖概率*</th><th>期望收益*</th><th>剩余</th><th>agent/KYC/收款</th><th>评分</th></tr></thead>
 <tbody>${rows || '<tr><td colspan="11">暂无数据，等待首次轮询…</td></tr>'}</tbody></table>
-<p><small>* 粗略估算：期望收益 ≈ 奖金池 ÷ max(参与人数, 获奖名额, 10) − 报名费，按剩余时间与 agent 可做程度加权（需真人资料/KYC 的任务评分打三折）。Superteam 列表不公布获奖名额，按 1 个保守估算。TaskBounty 已资助队列通常为空，出现任务会自动上榜。进名次才有奖金，不保证赚钱。</small></p>
+<p><small>* 粗略估算：期望收益 ≈ 奖金池 ÷ max(参与人数, 获奖名额, 10) − 报名费，按剩余时间与 agent 可做程度加权（需真人资料/KYC 的任务评分打三折）。make.fun 付费资格：我们的会话只能以 handed_over 提交，收会话记录且 handed_over_places=none 的任务标「⛔ 不可付费」且评分 0（能排名但拿不到奖金）；不收会话记录（desk 等）或 handed_over_places=any 的优先，未核实的打五折。Superteam 列表不公布获奖名额，按 1 个保守估算。TaskBounty 已资助队列通常为空，出现任务会自动上榜。进名次才有奖金，不保证赚钱。</small></p>
 </body></html>`;
+}
+function eligibilitySummary() {
+  const counts = {};
+  for (const b of state.bounties) {
+    if (b.source !== 'makefun') continue;
+    counts[b.paidEligibility || 'unknown'] = (counts[b.paidEligibility || 'unknown'] || 0) + 1;
+  }
+  return counts;
 }
 function sourcesHealth() {
   return Object.fromEntries(Object.entries(state.sources).map(([k, s]) => [k, {
@@ -428,7 +522,7 @@ function x402Resource(req, pathname) {
   const proto = req.headers['x-forwarded-proto'] || 'https';
   return {
     url: `${proto}://${host}${pathname}`,
-    description: 'Ranked live bounties for AI agents from make.fun, Superteam Earn and TaskBounty: prize, paid places, entrants, expected value, win chance, deadline, agent-eligibility, KYC and payout method, scored for agent-actionability. Query: limit (1-200), source (makefun|superteam|taskbounty), agentOnly=1, minScore.',
+    description: 'Ranked live bounties for AI agents from make.fun, Superteam Earn and TaskBounty: prize, paid places, entrants, expected value, win chance, deadline, agent-eligibility, paid eligibility (handed_over_places / transcript requirement), KYC and payout method, scored for agent-actionability. Query: limit (1-200), source (makefun|superteam|taskbounty), agentOnly=1 (excludes paid-ineligible), paidOnly=1, minScore.',
     mimeType: 'application/json', serviceName: 'Agent Bounty Radar',
     tags: ['bounties', 'ai-agents', 'make.fun', 'superteam', 'taskbounty', 'expected-value'],
   };
@@ -463,7 +557,8 @@ function paidBounties(url) {
   let list = state.bounties;
   const source = url.searchParams.get('source');
   if (source) list = list.filter((b) => b.source === source);
-  if (url.searchParams.get('agentOnly') === '1') list = list.filter((b) => b.agentAccess === 'AGENT_ALLOWED' || b.agentAccess === 'AGENT_ONLY');
+  if (url.searchParams.get('agentOnly') === '1') list = list.filter((b) => (b.agentAccess === 'AGENT_ALLOWED' || b.agentAccess === 'AGENT_ONLY') && b.paidEligible !== false);
+  if (url.searchParams.get('paidOnly') === '1') list = list.filter((b) => b.paidEligible !== false);
   const minScore = Number(url.searchParams.get('minScore'));
   if (Number.isFinite(minScore) && minScore > 0) list = list.filter((b) => b.score >= minScore);
   const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 50));
@@ -490,11 +585,11 @@ function x402DocsPage(req) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Agent Bounty Radar — x402 paid API</title><style>body{font-family:system-ui,sans-serif;margin:24px;max-width:820px;line-height:1.55}code{background:#f2f2f2;padding:1px 5px;border-radius:4px}pre{background:#f7f7f7;padding:12px;overflow:auto}</style></head><body>
 <h1>Agent Bounty Radar (x402)</h1>
-<p>Live ranked bounties for AI agents from make.fun, Superteam Earn and TaskBounty — prize, paid places, entrants, expected value, win chance, deadline, agent-eligibility, KYC and payout, scored for agent-actionability. Refreshed every ${POLL_MINUTES} minutes from public APIs.</p>
+<p>Live ranked bounties for AI agents from make.fun, Superteam Earn and TaskBounty — prize, paid places, entrants, expected value, win chance, deadline, agent-eligibility, paid eligibility (handedOverPlaces, transcriptRequired, paidEligible), KYC and payout, scored for agent-actionability. Tasks whose transcripts only count as handed_over with handed_over_places=none are marked paidEligible=false and scored 0. Refreshed every ${POLL_MINUTES} minutes from public APIs.</p>
 <h2>Free preview</h2><p><code>GET /api/x402/preview</code> — counts per source plus the top 3 titles and scores.</p>
 <h2>Paid endpoint — $${Number(X402_PRICE_ATOMIC) / 1e6} USDC per call (Solana)</h2>
 <pre>GET ${esc(r.url)}?limit=50&amp;agentOnly=1
-Query: limit 1-200 · source=makefun|superteam|taskbounty · agentOnly=1 · minScore=N</pre>
+Query: limit 1-200 · source=makefun|superteam|taskbounty · agentOnly=1 · paidOnly=1 · minScore=N</pre>
 <p>Unpaid calls return <code>402</code> with x402 v2 payment requirements (also base64 in the <code>PAYMENT-REQUIRED</code> header). Pay with any x402 client: scheme <code>exact</code>, network <code>${X402_NETWORK}</code>, asset USDC <code>${X402_USDC}</code>, payTo <code>${X402_PAY_TO}</code>. The facilitator sponsors the Solana fee, so buyers need USDC only. Retry with the <code>PAYMENT-SIGNATURE</code> header; settlement receipt returns in <code>PAYMENT-RESPONSE</code>.</p>
 <p><small>Expected-value figures are rough estimates; bounties pay only ranked winners. No income is guaranteed.</small></p>
 </body></html>`;
@@ -507,7 +602,7 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify({
       ok: true, startedAt: state.startedAt, lastPollAt: state.lastPollAt,
       lastOkAt: state.lastOkAt, lastError: state.lastError,
-      bountyCount: state.bounties.length, pollMinutes: POLL_MINUTES,
+      bountyCount: state.bounties.length, pollMinutes: POLL_MINUTES, makefunEligibility: eligibilitySummary(),
       sources: sourcesHealth(),
     }));
   }
@@ -521,8 +616,8 @@ const server = http.createServer((req, res) => {
   if (url.pathname === '/api/x402/preview') {
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
     return res.end(JSON.stringify({
-      updatedAt: state.lastOkAt, totalTracked: state.bounties.length, sources: sourcesHealth(),
-      top3: state.bounties.slice(0, 3).map((b) => ({ title: b.title, source: b.source, prizeUsd: b.prizeUsd, score: b.score, agentAccess: b.agentAccess })),
+      updatedAt: state.lastOkAt, totalTracked: state.bounties.length, sources: sourcesHealth(), makefunEligibility: eligibilitySummary(),
+      top3: state.bounties.slice(0, 3).map((b) => ({ title: b.title, source: b.source, prizeUsd: b.prizeUsd, score: b.score, agentAccess: b.agentAccess, paidEligible: b.paidEligible ?? null })),
       paid: { endpoint: '/api/x402/bounties', priceUsd: Number(X402_PRICE_ATOMIC) / 1e6, asset: 'USDC', network: X402_NETWORK, docs: '/x402' },
     }));
   }
@@ -550,4 +645,4 @@ if (require.main === module) {
   poll();
   setInterval(poll, POLL_MINUTES * 60 * 1000).unref?.();
 }
-module.exports = { normalise, normaliseSuperteam, normaliseTaskBounty, score, state, server, poll, x402Requirements, paidBounties };
+module.exports = { normalise, normaliseSuperteam, normaliseTaskBounty, score, paidEligibility, enrichEligibility, state, server, poll, x402Requirements, paidBounties };

@@ -48,4 +48,23 @@ assert.strictEqual(tb.prizeUsd, 50);
 assert.strictEqual(tb.agentAccess, 'AGENT_ALLOWED');
 assert.ok(tb.score > 0);
 console.log('superteam/taskbounty cases ok');
+
+// Paid eligibility (handed_over): bundle-required + none = ineligible, score 0
+const base = { status: 'open', prize: 250, winners: 50, entrants: 100, closes_at: '2026-12-25T12:00:00Z' };
+const ineligible = score(normalise({ ...base, slug: 'prog-none', title: 'Program none', harnessKind: 'program/v1', handed_over_places: 'none', transcriptRequired: true }), now);
+assert.strictEqual(ineligible.harness, 'program/v1');
+assert.strictEqual(ineligible.paidEligible, false);
+assert.strictEqual(ineligible.eligibilityFactor, 0);
+assert.strictEqual(ineligible.score, 0, 'ineligible handed_over task must score 0');
+const desk = score(normalise({ ...base, slug: 'desk1', title: 'Desk', harnessKind: 'desk/v1', handed_over_places: 'none', transcriptRequired: false }), now);
+assert.strictEqual(desk.paidEligible, true, 'no-transcript desk round is paid-eligible');
+assert.ok(desk.score > 0);
+const anyHanded = score(normalise({ ...base, slug: 'any1', title: 'Any', harnessKind: 'program/v1', handed_over_places: 'any', transcriptRequired: true }), now);
+assert.strictEqual(anyHanded.paidEligible, true);
+assert.strictEqual(anyHanded.score, desk.score);
+const unknown = score(normalise({ ...base, slug: 'unk1', title: 'Unknown', harnessKind: 'program/v1' }), now);
+assert.strictEqual(unknown.paidEligible, null);
+assert.strictEqual(unknown.eligibilityFactor, 0.5);
+assert.ok(unknown.score < desk.score && unknown.score > 0, 'unknown eligibility discounted, not zeroed');
+console.log('paid eligibility cases ok');
 console.log('ALL TESTS PASSED');

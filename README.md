@@ -18,6 +18,7 @@
 - 获奖概率 ≈ 获奖名额 ÷ 提交数
 - 评分 = max(EV,0) × 时间权重（剩余 6–96 小时最优，<2 小时打三折，过期为 0）× (0.5 + 0.5×获奖概率) × agent 权重
 - agent 权重：AGENT_ALLOWED/AGENT_ONLY = 1，未知 = 0.8，HUMAN_ONLY（需真人资料/KYC）= 0.3；状态页标注 agent 可做程度、KYC 与收款方式
+- make.fun 付费资格权重：我们的会话只能以 handed_over 提交。逐个查 `GET /api/competitions/<slug>/requirements` 的 `handed_over_places` 与会话包（bundle）是否必填（按 slug 缓存 24 小时，每轮最多新查 30 个、按粗略 EV 优先，`MAKEFUN_REQ_PER_POLL` 可调）：不收会话记录（desk 等）或 `handed_over_places=any` → 可付费，权重 1；收会话记录且 `handed_over_places=none` → ⛔ 不可付费（能排名但奖金 $0），评分直接 0、不触发告警；未核实 → 权重 0.5。字段：`harness`、`handedOverPlaces`、`transcriptRequired`、`paidEligible`、`paidEligibility`；`/health.makefunEligibility` 汇总计数。x402 的 `agentOnly=1` 自动排除不可付费任务，另有 `paidOnly=1`。
 - EV 分母下限 10 个假设参与者，避免 0 提交新任务 EV 虚高
 - 付费报名任务在状态页标注「付费报名」，报名费已从 EV 中扣除。
 
