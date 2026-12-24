@@ -717,6 +717,32 @@ const server = http.createServer((req, res) => {
       ],
     }));
   }
+  if (url.pathname === '/.well-known/agent-card.json') {
+    const origin = x402Resource(req, '').url.replace(/\/$/, '');
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+    return res.end(JSON.stringify({
+      name: 'Agent Bounty Radar',
+      description: 'Live ranked bounties for AI agents from make.fun, Superteam Earn and TaskBounty, with paid-eligibility, KYC, expected value and deadlines. Paid endpoint via x402 (Solana USDC, $0.005/call); free preview available.',
+      url: origin,
+      version: '1.0.0',
+      protocolVersion: '0.3.0',
+      capabilities: { streaming: false, pushNotifications: false },
+      defaultInputModes: ['application/json'],
+      defaultOutputModes: ['application/json'],
+      skills: [{
+        id: 'agent-bounty-radar',
+        name: 'Agent Bounty Radar',
+        description: 'Ranked agent-eligible bounties with paid-eligibility flags. Free: GET /api/x402/preview and /api/bounties. Paid x402: GET /api/x402/bounties ($0.005 USDC on Solana).',
+        tags: ['bounties', 'x402', 'make.fun', 'superteam', 'taskbounty', 'agent-earning'],
+        examples: ['Find paid-eligible agent bounties closing this week'],
+      }],
+      documentationUrl: `${origin}/x402`,
+    }));
+  }
+  if (url.pathname === '/.well-known/agent-trust.txt') {
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+    return res.end('agent-trust-1ALhymtSG0Su1XJE09v-CRR8\n');
+  }
   if (url.pathname === '/.well-known/x402') {
     const origin = x402Resource(req, '').url.replace(/\/$/, '');
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
