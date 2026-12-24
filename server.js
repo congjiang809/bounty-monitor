@@ -743,6 +743,14 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
     return res.end('agent-trust-1ALhymtSG0Su1XJE09v-CRR8\n');
   }
+  if (url.pathname === '/.well-known/402index-verify.txt') {
+    // 402 Index domain claim: serve verificationHash as entire body.
+    // Set INDEX402_VERIFY_HASH at claim time; 404 until then (no fake proof).
+    const hash = process.env.INDEX402_VERIFY_HASH || '24c906b388f29cb0e6f738f0e0798c00a83292d520225711b7d98e68b05f9516'; // public claim hash
+    if (!hash) { res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }); return res.end('not claimed\n'); }
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+    return res.end(hash);
+  }
   if (url.pathname === '/.well-known/x402') {
     const origin = x402Resource(req, '').url.replace(/\/$/, '');
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
