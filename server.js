@@ -658,10 +658,46 @@ const server = http.createServer((req, res) => {
       '  (scheme exact, network ' + X402_NETWORK + ', asset USDC ' + X402_USDC + ', payTo ' + X402_PAY_TO + '),',
       '  then retry with the PAYMENT-SIGNATURE header.',
       `- Docs: ${origin}/x402`,
+      `- OpenAPI: ${origin}/openapi.json`,
       '',
       'Expected-value figures are rough estimates; bounties pay only ranked winners. No income is guaranteed.',
       '',
     ].join('\n'));
+  }
+  if (url.pathname === '/openapi.json') {
+    const origin = x402Resource(req, '').url.replace(/\/$/, '');
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+    return res.end(JSON.stringify({
+      openapi: '3.1.0',
+      info: {
+        title: 'Agent Bounty Radar',
+        version: '2.0.0',
+        description: 'Live ranked bounties for AI agents from make.fun, Superteam Earn and TaskBounty, with prize, paid places, entrants, expected value, deadline, agent-eligibility, paid eligibility (handedOverPlaces, transcriptRequired, paidEligible), KYC and payout. Free preview and top-20 list; full filtered list costs $' + (Number(X402_PRICE_ATOMIC) / 1e6) + ' USDC per call via x402 (Solana). Call the free preview first to check freshness; call the paid endpoint when you need the full ranked list or paidOnly/agentOnly filters before entering a bounty.',
+        'x-guidance': 'GET /api/x402/preview is free. GET /api/x402/bounties returns 402 with x402 v2 payment requirements until paid with a PAYMENT-SIGNATURE header.',
+      },
+      servers: [{ url: origin }],
+      paths: {
+        '/api/x402/preview': { get: { operationId: 'previewBounties', summary: 'Free preview: counts per source plus top 3 bounties', responses: { 200: { description: 'Preview JSON', content: { 'application/json': { schema: { type: 'object' } } } } } } },
+        '/api/bounties': { get: { operationId: 'listBountiesFree', summary: 'Free top 20 ranked bounties', responses: { 200: { description: 'Ranked bounties JSON', content: { 'application/json': { schema: { type: 'object' } } } } } } },
+        '/health': { get: { operationId: 'health', summary: 'Service and source health', responses: { 200: { description: 'Health JSON', content: { 'application/json': { schema: { type: 'object' } } } } } } },
+        '/api/x402/bounties': { get: {
+          operationId: 'listBountiesPaid',
+          summary: 'Full ranked bounty list with filters (x402 paid, $' + (Number(X402_PRICE_ATOMIC) / 1e6) + ' USDC on Solana)',
+          'x-payment-info': { priceUsd: Number(X402_PRICE_ATOMIC) / 1e6, asset: 'USDC', assetAddress: X402_USDC, network: X402_NETWORK, scheme: 'exact', payTo: X402_PAY_TO, protocol: 'x402', x402Version: 2 },
+          parameters: [
+            { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 200 } },
+            { name: 'source', in: 'query', schema: { type: 'string', enum: ['makefun', 'superteam', 'taskbounty'] } },
+            { name: 'agentOnly', in: 'query', schema: { type: 'integer', enum: [0, 1] } },
+            { name: 'paidOnly', in: 'query', schema: { type: 'integer', enum: [0, 1] } },
+            { name: 'minScore', in: 'query', schema: { type: 'number' } },
+          ],
+          responses: {
+            200: { description: 'Full ranked bounties JSON after x402 payment settlement', content: { 'application/json': { schema: { type: 'object' } } } },
+            402: { description: 'Payment required: x402 v2 requirements in body and PAYMENT-REQUIRED header; retry with PAYMENT-SIGNATURE' },
+          },
+        } },
+      },
+    }));
   }
   if (url.pathname === '/.well-known/x402') {
     const origin = x402Resource(req, '').url.replace(/\/$/, '');
@@ -671,6 +707,7 @@ const server = http.createServer((req, res) => {
       description: 'Live ranked agent bounties (make.fun, Superteam Earn, TaskBounty) with paid-eligibility flags.',
       docs: `${origin}/x402`,
       llms: `${origin}/llms.txt`,
+      openapi: `${origin}/openapi.json`,
       freePreview: `${origin}/api/x402/preview`,
       paidEndpoints: [{
         method: 'GET', url: `${origin}/api/x402/bounties`,
