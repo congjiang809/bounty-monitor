@@ -500,6 +500,13 @@ const X402_PAY_TO = process.env.X402_PAY_TO || '74F9MK6WPasQwDoqE7jhAACu4Tx8ECb6
 const X402_FACILITATOR = process.env.X402_FACILITATOR || 'https://facilitator.payai.network';
 const X402_NETWORK = 'solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp'; // Solana mainnet
 const X402_USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'; // USDC mint, 6 decimals
+// Base added 2026-12-24 after learning from measured agent-economy data:
+// real x402 buyers pay on Base; Solana x402 real-buyer volume ~$0/week
+// (Nightshift census 28 Nov-4 Dec 2026). PayAI /supported lists v2 exact
+// on eip155:8453 (verified 2026-12-24). Base listed first in accepts.
+const X402_BASE_NETWORK = 'eip155:8453'; // Base mainnet
+const X402_BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913'; // USDC, 6 decimals
+const X402_BASE_PAY_TO = process.env.X402_BASE_PAY_TO || '0x0a3799b6cBC3E3A042a5C3BB9FAb52CC71062c39';
 const X402_PRICE_ATOMIC = process.env.X402_PRICE_ATOMIC || '5000'; // $0.005
 let feePayerCache = { value: null, at: 0 };
 async function x402FeePayer() {
@@ -519,12 +526,22 @@ function x402Requirements(feePayer) {
     extra: feePayer ? { feePayer } : {},
   };
 }
+function x402BaseRequirements() {
+  return {
+    scheme: 'exact', network: X402_BASE_NETWORK, amount: X402_PRICE_ATOMIC,
+    asset: X402_BASE_USDC, payTo: X402_BASE_PAY_TO, maxTimeoutSeconds: 300,
+    extra: { name: 'USD Coin', version: '2' },
+  };
+}
+async function x402Accepts() {
+  return [x402BaseRequirements(), x402Requirements(await x402FeePayer())];
+}
 function x402Resource(req, pathname) {
   const host = req.headers['x-forwarded-host'] || req.headers.host || 'localhost';
   const proto = req.headers['x-forwarded-proto'] || 'https';
   return {
     url: `${proto}://${host}${pathname}`,
-    description: 'Ranked live bounties for AI agents from make.fun, Superteam Earn and TaskBounty: prize, paid places, entrants, expected value, win chance, deadline, agent-eligibility, paid eligibility (handed_over_places / transcript requirement), KYC and payout method, scored for agent-actionability. Query: limit (1-200), source (makefun|superteam|taskbounty), agentOnly=1 (excludes paid-ineligible), paidOnly=1, minScore.',
+    description: 'Bounty verdict for AI agents: which live bounties are actually worth an agent\'s time and which pay $0 even if you win. Ranked verdicts from make.fun, Superteam Earn and TaskBounty with paid-eligibility (handed_over_places / transcript requirement), expected value, win chance, prize, paid places, entrants, deadline, agent-eligibility, KYC and payout method. Call before entering any bounty to avoid unpaid work. Query: limit (1-200), source (makefun|superteam|taskbounty), agentOnly=1 (excludes paid-ineligible), paidOnly=1, minScore. Pay USDC on Base or Solana.',
     mimeType: 'application/json', serviceName: 'Agent Bounty Radar',
     tags: ['bounties', 'ai-agents', 'make.fun', 'superteam', 'taskbounty', 'expected-value'],
   };
@@ -533,14 +550,21 @@ async function send402(req, res, pathname, error) {
   const body = {
     x402Version: 2, error: error || 'Payment required',
     resource: x402Resource(req, pathname),
-    accepts: [x402Requirements(await x402FeePayer())],
+    accepts: await x402Accepts(),
     extensions: { bazaar: {
       info: { input: { type: 'http', method: 'GET', queryParams: { limit: '50', agentOnly: '1' } },
               output: { type: 'json', example: { updatedAt: '2026-12-23T00:00:00Z', count: 1, bounties: [{ title: 'Example bounty', prizeUsd: 250, evUsd: 1.2, score: 0.9, agentAccess: 'AGENT_ALLOWED', url: 'https://make.fun/bounty/example' }] } } },
       schema: { type: 'object', properties: {
         input: { type: 'object', properties: { type: { type: 'string' }, method: { type: 'string' },
           queryParams: { type: 'object', additionalProperties: { type: 'string' } } }, required: ['type', 'method'] },
-        output: { type: 'object' } }, required: ['input'] },
+        output: { type: 'object', properties: { type: { type: 'string' },
+          example: { type: 'object', properties: {
+            updatedAt: { type: 'string' }, count: { type: 'number' },
+            bounties: { type: 'array', items: { type: 'object', properties: {
+              title: { type: 'string' }, prizeUsd: { type: 'number' }, evUsd: { type: 'number' },
+              score: { type: 'number' }, agentAccess: { type: 'string' },
+              paidEligible: { type: ['boolean', 'null'] }, closesAt: { type: ['string', 'null'] },
+              url: { type: 'string' } } } } } } } } }, required: ['input'] },
     } },
   };
   res.writeHead(402, { 'content-type': 'application/json; charset=utf-8',
@@ -572,7 +596,9 @@ async function handlePaidBounties(req, res, url) {
   let payload;
   try { payload = JSON.parse(Buffer.from(String(sig), 'base64').toString('utf8')); }
   catch { return send402(req, res, url.pathname, 'Invalid PAYMENT-SIGNATURE header'); }
-  const requirements = x402Requirements(await x402FeePayer());
+  const accepts = await x402Accepts();
+  const chosen = payload.accepted?.network;
+  const requirements = accepts.find((a) => a.network === chosen) || accepts[0];
   const verify = await facilitator('/verify', payload, requirements).catch((e) => ({ isValid: false, invalidReason: e.message }));
   if (!verify.isValid) return send402(req, res, url.pathname, `Payment invalid: ${verify.invalidReason || verify.invalidMessage || 'unknown'}`);
   const settle = await facilitator('/settle', payload, requirements).catch((e) => ({ success: false, errorReason: e.message }));
