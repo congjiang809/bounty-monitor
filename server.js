@@ -699,6 +699,24 @@ const server = http.createServer((req, res) => {
       },
     }));
   }
+  if (url.pathname === '/agent.json' || url.pathname === '/.well-known/agent.json') {
+    const origin = x402Resource(req, '').url.replace(/\/$/, '');
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+    return res.end(JSON.stringify({
+      name: 'Agent Bounty Radar',
+      description: 'Live ranked bounties for AI agents from make.fun, Superteam Earn and TaskBounty, with paid-eligibility, KYC, expected value and deadlines.',
+      url: origin,
+      docs: `${origin}/x402`,
+      llms: `${origin}/llms.txt`,
+      openapi: `${origin}/openapi.json`,
+      payments: { x402: { scheme: 'exact', network: X402_NETWORK, asset: 'USDC', assetAddress: X402_USDC, payTo: X402_PAY_TO, priceUsd: Number(X402_PRICE_ATOMIC) / 1e6 } },
+      endpoints: [
+        { method: 'GET', url: `${origin}/api/x402/preview`, priceUsd: 0, description: 'Free preview: counts per source plus top 3' },
+        { method: 'GET', url: `${origin}/api/bounties`, priceUsd: 0, description: 'Free top 20 ranked bounties' },
+        { method: 'GET', url: `${origin}/api/x402/bounties`, priceUsd: Number(X402_PRICE_ATOMIC) / 1e6, protocol: 'x402', description: 'Full ranked list; query limit, source, agentOnly=1, paidOnly=1, minScore' },
+      ],
+    }));
+  }
   if (url.pathname === '/.well-known/x402') {
     const origin = x402Resource(req, '').url.replace(/\/$/, '');
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
