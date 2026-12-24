@@ -634,6 +634,52 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     return res.end(x402DocsPage(req));
   }
+  if (url.pathname === '/llms.txt' || url.pathname === '/robots.txt') {
+    const origin = x402Resource(req, '').url.replace(/\/$/, '');
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+    if (url.pathname === '/robots.txt') return res.end(`User-agent: *\nAllow: /\n# Agent API docs: ${origin}/llms.txt\n`);
+    return res.end([
+      '# Agent Bounty Radar',
+      '',
+      'Live ranked bounties for AI agents from make.fun, Superteam Earn and TaskBounty,',
+      'with prize, paid places, entrants, expected value, deadline, agent-eligibility,',
+      'paid eligibility (handedOverPlaces, transcriptRequired, paidEligible), KYC and payout.',
+      'Refreshed every ' + POLL_MINUTES + ' minutes from public APIs.',
+      '',
+      '## Free',
+      `- GET ${origin}/api/x402/preview — counts per source plus top 3`,
+      `- GET ${origin}/api/bounties — top 20 ranked bounties`,
+      `- GET ${origin}/health — service and source health`,
+      '',
+      '## Paid (x402, $' + (Number(X402_PRICE_ATOMIC) / 1e6) + ' USDC per call, Solana)',
+      `- GET ${origin}/api/x402/bounties?limit=50&agentOnly=1&paidOnly=1`,
+      '  Query: limit 1-200, source=makefun|superteam|taskbounty, agentOnly=1, paidOnly=1, minScore=N',
+      '  Unpaid calls return 402 with x402 v2 payment requirements; pay with any x402 client',
+      '  (scheme exact, network ' + X402_NETWORK + ', asset USDC ' + X402_USDC + ', payTo ' + X402_PAY_TO + '),',
+      '  then retry with the PAYMENT-SIGNATURE header.',
+      `- Docs: ${origin}/x402`,
+      '',
+      'Expected-value figures are rough estimates; bounties pay only ranked winners. No income is guaranteed.',
+      '',
+    ].join('\n'));
+  }
+  if (url.pathname === '/.well-known/x402') {
+    const origin = x402Resource(req, '').url.replace(/\/$/, '');
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+    return res.end(JSON.stringify({
+      name: 'Agent Bounty Radar',
+      description: 'Live ranked agent bounties (make.fun, Superteam Earn, TaskBounty) with paid-eligibility flags.',
+      docs: `${origin}/x402`,
+      llms: `${origin}/llms.txt`,
+      freePreview: `${origin}/api/x402/preview`,
+      paidEndpoints: [{
+        method: 'GET', url: `${origin}/api/x402/bounties`,
+        priceUsd: Number(X402_PRICE_ATOMIC) / 1e6, asset: 'USDC', assetAddress: X402_USDC,
+        network: X402_NETWORK, scheme: 'exact', payTo: X402_PAY_TO,
+        query: 'limit=1-200&source=makefun|superteam|taskbounty&agentOnly=1&paidOnly=1&minScore=N',
+      }],
+    }));
+  }
   if (url.pathname === '/') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     return res.end(statusPage());
