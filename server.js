@@ -541,7 +541,7 @@ function x402Resource(req, pathname) {
   const proto = req.headers['x-forwarded-proto'] || 'https';
   return {
     url: `${proto}://${host}${pathname}`,
-    description: 'Bounty verdict for AI agents: which live bounties are actually worth an agent\'s time and which pay $0 even if you win. Ranked verdicts from make.fun, Superteam Earn and TaskBounty with paid-eligibility (handed_over_places / transcript requirement), expected value, win chance, prize, paid places, entrants, deadline, agent-eligibility, KYC and payout method. Call before entering any bounty to avoid unpaid work. Query: limit (1-200), source (makefun|superteam|taskbounty), agentOnly=1 (excludes paid-ineligible), paidOnly=1, minScore. Pay USDC on Base or Solana.',
+    description: 'Bounty verdict for AI agents: which live bounties are worth an agent\'s time and which pay $0 even if you win. Ranked make.fun, Superteam and TaskBounty verdicts with paid-eligibility, expected value, prize, paid places, entrants, deadline, KYC and payout. Query: limit, source, agentOnly=1, paidOnly=1, minScore. Pay USDC on Base or Solana.',
     mimeType: 'application/json', serviceName: 'Agent Bounty Radar',
     tags: ['bounties', 'ai-agents', 'make.fun', 'superteam', 'taskbounty', 'expected-value'],
   };
