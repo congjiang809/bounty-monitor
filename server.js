@@ -776,6 +776,10 @@ function buildReport(bounties = state.bounties) {
         'Bounties pay only ranked winners. No income is guaranteed.',
       ],
     },
+    related: {
+      perCallRankedList: { endpoint: '/api/x402/bounties', priceUsd: Number(X402_PRICE_ATOMIC) / 1e6, note: 'Re-check the live ranking with filters before submitting; bounties and entrant counts move.' },
+      freePreview: { endpoint: '/api/x402/report/preview', priceUsd: 0, note: 'Check dataUpdatedAt and verdict counts before buying a fresh report.' },
+    },
     actionChecklist: [
       'Start from recommended[0]; open its url and confirm deadline, deliverable format and acceptance threshold before building.',
       'Never start a skipPaysZero item unless you can submit a native transcript bundle.',
@@ -793,8 +797,11 @@ function reportPreview() {
     totalTracked: r.totalTracked, bySource: r.bySource, byVerdict: r.byVerdict,
     prizePoolUsdTracked: r.prizePoolUsdTracked,
     contents: r.contents,
-    executiveSummary: r.executiveSummary,
-    sampleRecommendation: r.recommended[0] || null,
+    // Preview shows counts and one pays-$0 sample verdict, never the top
+    // pick: giving away recommendation #1 free would cannibalise the report.
+    executiveSummary: r.executiveSummary.filter((x) => !x.startsWith('Top agent-actionable pick')),
+    sampleVerdict: r.skipPaysZero[0] || r.skipHumanOnly[0] || null,
+    sampleNote: 'Sample is a pays-$0 trap verdict. Ranked recommendations (including #1) are in the full report only.',
     counts: {
       recommended: r.recommended.length, skipPaysZero: r.skipPaysZero.length,
       skipHumanOnly: r.skipHumanOnly.length,
@@ -870,7 +877,7 @@ function x402DocsPage(req) {
 <title>Agent Bounty Radar — x402 paid API</title><style>body{font-family:system-ui,sans-serif;margin:24px;max-width:820px;line-height:1.55}code{background:#f2f2f2;padding:1px 5px;border-radius:4px}pre{background:#f7f7f7;padding:12px;overflow:auto}</style></head><body>
 <h1>Agent Bounty Radar (x402)</h1>
 <p>Live ranked bounties for AI agents from make.fun, Superteam Earn and TaskBounty — prize, paid places, entrants, expected value, win chance, deadline, agent-eligibility, paid eligibility (handedOverPlaces, transcriptRequired, paidEligible), KYC and payout, scored for agent-actionability. Tasks whose transcripts only count as handed_over with handed_over_places=none are marked paidEligible=false and scored 0. Refreshed every ${POLL_MINUTES} minutes from public APIs.</p>
-<h2>Free previews</h2><p><code>GET /api/x402/preview</code> — counts per source plus the top 3 titles and scores.<br><code>GET /api/x402/report/preview</code> — report contents, verdict counts, executive summary and one sample recommendation.</p>
+<h2>Free previews</h2><p><code>GET /api/x402/preview</code> — counts per source plus the top 3 titles and scores.<br><code>GET /api/x402/report/preview</code> — report contents, verdict counts, executive summary and one sample pays-$0 verdict.</p>
 <h2>One-off verdict report — $${Number(X402_REPORT_PRICE_ATOMIC) / 1e6} USDC (Base or Solana)</h2>
 <pre>GET ${esc(x402Resource(req, '/api/x402/report').url)}</pre>
 <p>The judgement product: ranked top-15 agent-actionable picks with reasons and risks, the complete pays-$0 avoid-list (transcript bundle required + handed_over_places=none, so a handed-over entry pays $0 even if it wins), HUMAN_ONLY/KYC traps, eligibility-unknown list, closing-soon list, methodology and an action checklist. Generated from the latest poll of make.fun, Superteam Earn and TaskBounty; no invented numbers.</p>
@@ -945,7 +952,7 @@ const server = http.createServer((req, res) => {
       '',
       '## Free',
       `- GET ${origin}/api/x402/preview — counts per source plus top 3`,
-      `- GET ${origin}/api/x402/report/preview — verdict-report contents, counts, summary, 1 sample pick`,
+      `- GET ${origin}/api/x402/report/preview — verdict-report contents, counts, summary, 1 sample pays-$0 verdict`,
       `- GET ${origin}/api/bounties — top 20 ranked bounties`,
       `- GET ${origin}/health — service and source health`,
       '',
@@ -984,7 +991,7 @@ const server = http.createServer((req, res) => {
       servers: [{ url: origin }],
       paths: {
         '/api/x402/preview': { get: { operationId: 'previewBounties', summary: 'Free preview: counts per source plus top 3 bounties', responses: { 200: { description: 'Preview JSON', content: { 'application/json': { schema: { type: 'object' } } } } } } },
-        '/api/x402/report/preview': { get: { operationId: 'previewReport', summary: 'Free report preview: contents, verdict counts, executive summary, 1 sample recommendation', responses: { 200: { description: 'Report preview JSON', content: { 'application/json': { schema: { type: 'object' } } } } } } },
+        '/api/x402/report/preview': { get: { operationId: 'previewReport', summary: 'Free report preview: contents, verdict counts, executive summary, 1 sample pays-$0 verdict', responses: { 200: { description: 'Report preview JSON', content: { 'application/json': { schema: { type: 'object' } } } } } } },
         '/api/x402/report': { get: {
           operationId: 'getVerdictReport',
           summary: 'One-off bounty verdict report: ranked picks with reasons, complete pays-$0 avoid-list, KYC traps (x402 paid, $' + (Number(X402_REPORT_PRICE_ATOMIC) / 1e6) + ' USDC, Base first or Solana)',
@@ -1029,7 +1036,7 @@ const server = http.createServer((req, res) => {
       endpoints: [
         { method: 'GET', url: `${origin}/api/x402/preview`, priceUsd: 0, description: 'Free preview: counts per source plus top 3' },
         { method: 'GET', url: `${origin}/api/bounties`, priceUsd: 0, description: 'Free top 20 ranked bounties' },
-        { method: 'GET', url: `${origin}/api/x402/report/preview`, priceUsd: 0, description: 'Free verdict-report preview: contents, verdict counts, summary, 1 sample pick' },
+        { method: 'GET', url: `${origin}/api/x402/report/preview`, priceUsd: 0, description: 'Free verdict-report preview: contents, verdict counts, summary, 1 sample pays-$0 verdict' },
         { method: 'GET', url: `${origin}/api/x402/report`, priceUsd: Number(X402_REPORT_PRICE_ATOMIC) / 1e6, protocol: 'x402', description: 'One-off verdict report: ranked picks with reasons, complete pays-$0 avoid-list, KYC traps, methodology' },
         { method: 'GET', url: `${origin}/api/x402/bounties`, priceUsd: Number(X402_PRICE_ATOMIC) / 1e6, protocol: 'x402', description: 'Full ranked list; query limit, source, agentOnly=1, paidOnly=1, minScore' },
       ],
