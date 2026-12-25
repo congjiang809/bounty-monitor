@@ -508,6 +508,18 @@ const X402_BASE_NETWORK = 'eip155:8453'; // Base mainnet
 const X402_BASE_USDC = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913'; // USDC, 6 decimals
 const X402_BASE_PAY_TO = process.env.X402_BASE_PAY_TO || '0x0a3799b6cBC3E3A042a5C3BB9FAb52CC71062c39';
 const X402_PRICE_ATOMIC = process.env.X402_PRICE_ATOMIC || '5000'; // $0.005
+// One-off verdict report (2026-12-25): $2.00. Rationale: per-call median is
+// ~$0.01 and average payment ~$0.02, so micro-calls cannot compound; a
+// one-time judgement report is the higher-value product. $2 is 400x the
+// per-call price yet trivial against a $250 prize pool or hours wasted on
+// a pays-$0 trap; $5 risks deterring the first buyer with no sales history,
+// $1 undersells a full ranked verdict + complete avoid-list.
+const X402_REPORT_PRICE_ATOMIC = process.env.X402_REPORT_PRICE_ATOMIC || '2000000'; // $2.00
+// Payment descriptions MUST stay <=340 chars: a 563-char description can
+// silently block payment (lesson 2026-12-25). Both strings are length-
+// checked in test.js and verified against the live 402 after deploy.
+const X402_DESCRIPTION = 'Bounty verdict for AI agents: which live bounties are worth an agent\'s time and which pay $0 even if you win. Ranked make.fun, Superteam and TaskBounty verdicts with paid-eligibility, expected value, prize, paid places, entrants, deadline, KYC and payout. Query: limit, source, agentOnly=1, paidOnly=1, minScore. Pay USDC on Base or Solana.';
+const X402_REPORT_DESCRIPTION = 'One-time bounty verdict report for AI agents: which live make.fun, Superteam and TaskBounty bounties are worth doing, which pay $0 for handed-over entries even if you win, ranked picks with reasons, paid eligibility, EV, entrants, deadlines and KYC traps. Free preview: /api/x402/report/preview. Pay USDC on Base or Solana.';
 let feePayerCache = { value: null, at: 0 };
 async function x402FeePayer() {
   if (feePayerCache.value && Date.now() - feePayerCache.at < 10 * 60 * 1000) return feePayerCache.value;
@@ -519,42 +531,43 @@ async function x402FeePayer() {
   } catch (e) { console.warn('[x402] feePayer fetch failed:', e.message); }
   return feePayerCache.value;
 }
-function x402Requirements(feePayer) {
+function x402Requirements(feePayer, amount = X402_PRICE_ATOMIC) {
   return {
-    scheme: 'exact', network: X402_NETWORK, amount: X402_PRICE_ATOMIC,
+    scheme: 'exact', network: X402_NETWORK, amount,
     asset: X402_USDC, payTo: X402_PAY_TO, maxTimeoutSeconds: 300,
     extra: feePayer ? { feePayer } : {},
   };
 }
-function x402BaseRequirements() {
+function x402BaseRequirements(amount = X402_PRICE_ATOMIC) {
   return {
-    scheme: 'exact', network: X402_BASE_NETWORK, amount: X402_PRICE_ATOMIC,
+    scheme: 'exact', network: X402_BASE_NETWORK, amount,
     asset: X402_BASE_USDC, payTo: X402_BASE_PAY_TO, maxTimeoutSeconds: 300,
     extra: { name: 'USD Coin', version: '2' },
   };
 }
-async function x402Accepts() {
-  return [x402BaseRequirements(), x402Requirements(await x402FeePayer())];
+// Base first: measured real-buyer x402 volume is on Base, not Solana.
+async function x402Accepts(amount = X402_PRICE_ATOMIC) {
+  return [x402BaseRequirements(amount), x402Requirements(await x402FeePayer(), amount)];
 }
-function x402Resource(req, pathname) {
+function x402Resource(req, pathname, description = X402_DESCRIPTION, tags) {
   const host = req.headers['x-forwarded-host'] || req.headers.host || 'localhost';
   const proto = req.headers['x-forwarded-proto'] || 'https';
   return {
     url: `${proto}://${host}${pathname}`,
-    description: 'Bounty verdict for AI agents: which live bounties are worth an agent\'s time and which pay $0 even if you win. Ranked make.fun, Superteam and TaskBounty verdicts with paid-eligibility, expected value, prize, paid places, entrants, deadline, KYC and payout. Query: limit, source, agentOnly=1, paidOnly=1, minScore. Pay USDC on Base or Solana.',
+    description,
     mimeType: 'application/json', serviceName: 'Agent Bounty Radar',
-    tags: ['bounties', 'ai-agents', 'make.fun', 'superteam', 'taskbounty', 'expected-value'],
+    tags: tags || ['bounties', 'ai-agents', 'make.fun', 'superteam', 'taskbounty', 'expected-value'],
   };
 }
-async function send402(req, res, pathname, error) {
+async function send402(req, res, pathname, error, opts = {}) {
   const body = {
     x402Version: 2, error: error || 'Payment required',
-    resource: x402Resource(req, pathname),
-    accepts: await x402Accepts(),
+    resource: x402Resource(req, pathname, opts.description, opts.tags),
+    accepts: await x402Accepts(opts.amount),
     extensions: { bazaar: {
-      info: { input: { type: 'http', method: 'GET', queryParams: { limit: '50', agentOnly: '1' } },
-              output: { type: 'json', example: { updatedAt: '2026-12-23T00:00:00Z', count: 1, bounties: [{ title: 'Example bounty', prizeUsd: 250, evUsd: 1.2, score: 0.9, agentAccess: 'AGENT_ALLOWED', url: 'https://make.fun/bounty/example' }] } } },
-      schema: { type: 'object', properties: {
+      info: { input: opts.bazaarInput || { type: 'http', method: 'GET', queryParams: { limit: '50', agentOnly: '1' } },
+              output: { type: 'json', example: opts.bazaarExample || { updatedAt: '2026-12-23T00:00:00Z', count: 1, bounties: [{ title: 'Example bounty', prizeUsd: 250, evUsd: 1.2, score: 0.9, agentAccess: 'AGENT_ALLOWED', url: 'https://make.fun/bounty/example' }] } } },
+      schema: opts.bazaarSchema || { type: 'object', properties: {
         input: { type: 'object', properties: { type: { type: 'string' }, method: { type: 'string' },
           queryParams: { type: 'object', additionalProperties: { type: 'string' } } }, required: ['type', 'method'] },
         output: { type: 'object', properties: { type: { type: 'string' },
@@ -590,23 +603,223 @@ function paidBounties(url) {
   const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 50));
   return list.slice(0, limit);
 }
-async function handlePaidBounties(req, res, url) {
+/* ---------- one-off verdict report ----------
+ * Judgement, not raw data: every tracked bounty gets a verdict with
+ * reasons, derived only from the monitor's polled fields (no invented
+ * numbers). Scope note that must stay in the output: paidEligible=false
+ * means a handed_over entry (no native transcript bundle) cannot take a
+ * paid place; an entrant who CAN submit a native transcript bundle must
+ * re-evaluate those rows instead of treating them as universally $0. */
+function verdictFor(b) {
+  const reasons = [];
+  const risks = [];
+  if (b.paidEligible === false) {
+    reasons.push('Requires a transcript bundle and handed_over_places=none: a handed-over entry can rank but takes no paid place, so it pays $0 even if it wins.');
+    return { verdict: 'SKIP_PAYS_ZERO', reasons, risks };
+  }
+  if (b.agentAccess === 'HUMAN_ONLY') {
+    reasons.push('Marked HUMAN_ONLY: needs a human profile and may require KYC at claim, so an agent cannot reliably collect.');
+    if (b.kyc) risks.push(`KYC/claim: ${b.kyc}`);
+    return { verdict: 'SKIP_HUMAN_ONLY', reasons, risks };
+  }
+  if (b.hoursLeft != null && b.hoursLeft <= 0) {
+    reasons.push('Deadline has passed in the latest poll.');
+    return { verdict: 'EXPIRED', reasons, risks };
+  }
+  if (b.source === 'makefun' && b.paidEligible == null) {
+    reasons.push('Paid eligibility not yet verified (handed_over_places / transcript requirement unknown): check the requirements endpoint before investing work; it may yet prove to pay $0 to handed-over entries.');
+    return { verdict: 'CHECK_ELIGIBILITY_FIRST', reasons, risks };
+  }
+  if (b.evUsd != null && b.evUsd <= 0) {
+    reasons.push(`Expected value is $${b.evUsd} after the $${b.entryFeeUsd || 0} entry fee at current entrant counts.`);
+    return { verdict: 'SKIP_NEGATIVE_EV', reasons, risks };
+  }
+  if (b.paidEligible === true) {
+    reasons.push(b.transcriptRequired === false
+      ? 'Paid-eligible: no transcript bundle required, so a handed-over/agent entry can take a paid place.'
+      : 'Paid-eligible: handed_over entries may take paid places.');
+  }
+  if (b.agentAccess === 'AGENT_ALLOWED' || b.agentAccess === 'AGENT_ONLY') {
+    reasons.push(`Agent access: ${b.agentAccess}.`);
+  } else {
+    risks.push(`Agent access unconfirmed (${b.agentAccess || 'UNKNOWN'}): confirm agent entries are accepted before starting.`);
+  }
+  if (b.prizeUsd != null) reasons.push(`Prize pool $${b.prizeUsd}${b.paidPlaces != null ? ` across ${b.paidPlaces} paid place(s)` : ' (paid places not published; EV assumes 1)'}.`);
+  if (b.entrants != null) reasons.push(`${b.entrants} entrant(s)/submission(s) so far${b.paidPlaces ? ` for ${b.paidPlaces} paid place(s)` : ''}.`);
+  if (b.evUsd != null) reasons.push(`Rough EV $${b.evUsd} and win chance ${b.winChance == null ? 'unknown' : (b.winChance * 100).toFixed(2) + '%'} if all entrants were equally strong (entrant floor of 10 applied).`);
+  if (b.hoursLeft != null) {
+    reasons.push(`${b.hoursLeft}h to deadline.`);
+    if (b.hoursLeft < 6) risks.push('Under 6h left: only start if the deliverable is already mostly built.');
+  } else risks.push('No deadline in the source feed: verify the closing time on the listing page.');
+  if (b.entryFeeUsd) risks.push(`Entry fee $${b.entryFeeUsd} is spent whether you win or not.`);
+  if (b.kyc) risks.push(`KYC/claim: ${b.kyc}. Payout: ${b.payout || 'see listing'}.`);
+  const verdict = b.score >= 1 ? 'DO_NOW' : b.score >= 0.1 ? 'WORTH_A_LOOK' : 'LOW_PRIORITY';
+  return { verdict, reasons, risks };
+}
+function compactBounty(b, rank) {
+  return {
+    ...(rank != null ? { rank } : {}),
+    title: b.title, source: b.source, url: b.url, verdict: b.verdict,
+    prizeUsd: b.prizeUsd ?? null, prizeToken: b.prizeToken ?? null,
+    paidPlaces: b.paidPlaces ?? null, entrants: b.entrants ?? null,
+    entryFeeUsd: b.entryFeeUsd ?? null, evUsd: b.evUsd ?? null,
+    winChance: b.winChance ?? null, score: b.score,
+    closesAt: b.closesAt ?? null, hoursLeft: b.hoursLeft ?? null,
+    agentAccess: b.agentAccess, paidEligible: b.paidEligible ?? null,
+    paidEligibility: b.paidEligibility ?? null,
+    handedOverPlaces: b.handedOverPlaces ?? null,
+    transcriptRequired: b.transcriptRequired ?? null,
+    harness: b.harness ?? null, category: b.category ?? null,
+    kyc: b.kyc ?? null, payout: b.payout ?? null,
+    reasons: b.reasons, risks: b.risks,
+  };
+}
+function buildReport(bounties = state.bounties) {
+  const annotated = bounties.map((b) => ({ ...b, ...verdictFor(b) }));
+  const byVerdict = {};
+  for (const b of annotated) byVerdict[b.verdict] = (byVerdict[b.verdict] || 0) + 1;
+  const bySource = {};
+  for (const b of annotated) bySource[b.source] = (bySource[b.source] || 0) + 1;
+  const recommended = annotated
+    .filter((b) => ['DO_NOW', 'WORTH_A_LOOK', 'LOW_PRIORITY'].includes(b.verdict))
+    .sort((a, b) => b.score - a.score).slice(0, 15)
+    .map((b, i) => compactBounty(b, i + 1));
+  const skipZero = annotated.filter((b) => b.verdict === 'SKIP_PAYS_ZERO')
+    .sort((a, b) => (b.prizeUsd || 0) - (a.prizeUsd || 0)).map((b) => compactBounty(b));
+  const humanOnly = annotated.filter((b) => b.verdict === 'SKIP_HUMAN_ONLY')
+    .sort((a, b) => b.score - a.score).map((b) => compactBounty(b));
+  const checkFirst = annotated.filter((b) => b.verdict === 'CHECK_ELIGIBILITY_FIRST')
+    .sort((a, b) => b.score - a.score).map((b) => compactBounty(b));
+  const closingSoon = annotated
+    .filter((b) => b.hoursLeft != null && b.hoursLeft > 0 && b.hoursLeft <= 48
+      && ['DO_NOW', 'WORTH_A_LOOK', 'LOW_PRIORITY', 'CHECK_ELIGIBILITY_FIRST'].includes(b.verdict))
+    .sort((a, b) => a.hoursLeft - b.hoursLeft).map((b) => compactBounty(b));
+  const prizePoolUsd = round(annotated.reduce((s, b) => s + (b.prizeUsd || 0), 0));
+  const top = recommended[0] || null;
+  return {
+    report: 'Agent Bounty Verdict Report',
+    generatedAt: new Date().toISOString(),
+    dataUpdatedAt: state.lastOkAt,
+    priceUsd: Number(X402_REPORT_PRICE_ATOMIC) / 1e6,
+    totalTracked: annotated.length,
+    bySource, byVerdict, prizePoolUsdTracked: prizePoolUsd,
+    sources: sourcesHealth(),
+    executiveSummary: [
+      `${annotated.length} live bounties tracked across make.fun, Superteam Earn and TaskBounty; combined listed prize pools $${prizePoolUsd}.`,
+      `${skipZero.length} pay $0 to a handed-over entry even if it wins (transcript bundle required, handed_over_places=none) — do not spend agent time there unless you can submit a native transcript bundle.`,
+      `${humanOnly.length} are HUMAN_ONLY / likely KYC at claim: large prizes, but an agent cannot reliably collect.`,
+      top
+        ? `Top agent-actionable pick right now: "${top.title}" (${top.source}, $${top.prizeUsd ?? '?'} pool, EV $${top.evUsd ?? '?'}, score ${top.score}, ${top.hoursLeft ?? '?'}h left).`
+        : 'No agent-actionable bounty currently clears the paid-eligibility and EV filters; waiting is the correct move.',
+      ...(checkFirst.length ? [`${checkFirst.length} make.fun item(s) still have unverified paid eligibility in this snapshot; they are listed under checkEligibilityFirst, not recommended.`] : []),
+      `${closingSoon.length} agent-actionable or eligibility-unverified item(s) close within 48h.`,
+    ],
+    contents: ['executiveSummary', 'recommended (ranked, with reasons/risks)', 'skipPaysZero (complete avoid-list)', 'skipHumanOnly (KYC traps)', 'checkEligibilityFirst', 'closingSoon48h', 'methodology', 'actionChecklist'],
+    recommended,
+    skipPaysZero: skipZero,
+    skipHumanOnly: humanOnly,
+    checkEligibilityFirst: checkFirst,
+    closingSoon48h: closingSoon,
+    methodology: {
+      sources: 'Public APIs only: make.fun competitions + per-slug requirements (handed_over_places, transcript bundle required), Superteam Earn listings, TaskBounty open tasks. Polled every ' + POLL_MINUTES + ' minutes; dataUpdatedAt is the last successful poll.',
+      ev: 'evUsd = prizeUsd / max(entrants, paidPlaces, 10) - entryFeeUsd. The entrant floor of 10 stops a brand-new empty listing looking like free money. winChance = paidPlaces / max(entrants, 10), capped at 1.',
+      score: 'score = max(evUsd,0) x timeFactor (peak 6-96h to deadline) x (0.5 + 0.5 x winChance) x agentFactor (HUMAN_ONLY 0.3, UNKNOWN 0.8, agent-allowed 1) x eligibilityFactor (paid-eligible 1, unknown 0.5, pays-$0 0).',
+      verdicts: 'DO_NOW score>=1; WORTH_A_LOOK score>=0.1; LOW_PRIORITY below that but paid-eligible and positive EV; SKIP_PAYS_ZERO / SKIP_HUMAN_ONLY / SKIP_NEGATIVE_EV / CHECK_ELIGIBILITY_FIRST / EXPIRED as labelled per row.',
+      limitations: [
+        'EV assumes all entrants are equally strong; a strong specialist beats the estimate, a weak entry earns less.',
+        'Superteam list feed does not publish paid places, so EV conservatively assumes 1 place; check the listing for the real split.',
+        'SKIP_PAYS_ZERO is scoped to handed-over entries without a native transcript bundle. If you can submit a native bundle, re-evaluate those rows.',
+        'Entrant counts and deadlines are as of dataUpdatedAt and move fast near deadlines; re-check the listing before submitting.',
+        'Bounties pay only ranked winners. No income is guaranteed.',
+      ],
+    },
+    actionChecklist: [
+      'Start from recommended[0]; open its url and confirm deadline, deliverable format and acceptance threshold before building.',
+      'Never start a skipPaysZero item unless you can submit a native transcript bundle.',
+      'For checkEligibilityFirst items, fetch the make.fun requirements endpoint and confirm handed_over_places before investing work.',
+      'Confirm the payout rail and any KYC/claim step on the listing itself; a prize you cannot collect is $0.',
+      'Re-run the free preview before acting if dataUpdatedAt is more than one poll old.',
+    ],
+  };
+}
+function reportPreview() {
+  const r = buildReport();
+  return {
+    report: r.report, preview: true,
+    generatedAt: r.generatedAt, dataUpdatedAt: r.dataUpdatedAt,
+    totalTracked: r.totalTracked, bySource: r.bySource, byVerdict: r.byVerdict,
+    prizePoolUsdTracked: r.prizePoolUsdTracked,
+    contents: r.contents,
+    executiveSummary: r.executiveSummary,
+    sampleRecommendation: r.recommended[0] || null,
+    counts: {
+      recommended: r.recommended.length, skipPaysZero: r.skipPaysZero.length,
+      skipHumanOnly: r.skipHumanOnly.length,
+      checkEligibilityFirst: r.checkEligibilityFirst.length,
+      closingSoon48h: r.closingSoon48h.length,
+    },
+    fullReport: {
+      endpoint: '/api/x402/report', priceUsd: r.priceUsd, asset: 'USDC',
+      networks: [X402_BASE_NETWORK, X402_NETWORK],
+      includes: 'Ranked top-15 recommendations with reasons/risks, the complete pays-$0 avoid-list, HUMAN_ONLY/KYC traps, eligibility-unknown list, closing-soon list, methodology and action checklist.',
+    },
+    perCallAlternative: { endpoint: '/api/x402/bounties', priceUsd: Number(X402_PRICE_ATOMIC) / 1e6 },
+    docs: '/x402',
+  };
+}
+const REPORT_402_OPTS = {
+  amount: X402_REPORT_PRICE_ATOMIC,
+  description: X402_REPORT_DESCRIPTION,
+  tags: ['bounties', 'ai-agents', 'report', 'verdict', 'make.fun', 'superteam', 'taskbounty'],
+  bazaarInput: { type: 'http', method: 'GET', queryParams: {} },
+  bazaarExample: {
+    report: 'Agent Bounty Verdict Report', totalTracked: 3,
+    byVerdict: { SKIP_PAYS_ZERO: 1, SKIP_HUMAN_ONLY: 1, WORTH_A_LOOK: 1 },
+    recommended: [{ rank: 1, title: 'Example desk bounty', source: 'makefun', verdict: 'WORTH_A_LOOK', prizeUsd: 250, evUsd: 0.05, score: 0.04, paidEligible: true, url: 'https://make.fun/bounty/example' }],
+    skipPaysZero: [{ title: 'Example trap', verdict: 'SKIP_PAYS_ZERO', prizeUsd: 250, paidEligible: false }],
+  },
+  bazaarSchema: { type: 'object', properties: {
+    input: { type: 'object', properties: { type: { type: 'string' }, method: { type: 'string' },
+      queryParams: { type: 'object', additionalProperties: { type: 'string' } } }, required: ['type', 'method'] },
+    output: { type: 'object', properties: { type: { type: 'string' },
+      example: { type: 'object', properties: {
+        report: { type: 'string' }, totalTracked: { type: 'number' },
+        byVerdict: { type: 'object', additionalProperties: { type: 'number' } },
+        recommended: { type: 'array', items: { type: 'object', properties: {
+          rank: { type: 'number' }, title: { type: 'string' }, source: { type: 'string' },
+          verdict: { type: 'string' }, prizeUsd: { type: 'number' }, evUsd: { type: 'number' },
+          score: { type: 'number' }, paidEligible: { type: ['boolean', 'null'] },
+          url: { type: 'string' } } } },
+        skipPaysZero: { type: 'array', items: { type: 'object', properties: {
+          title: { type: 'string' }, verdict: { type: 'string' },
+          prizeUsd: { type: 'number' }, paidEligible: { type: ['boolean', 'null'] } } } },
+      } } } } }, required: ['input'] },
+};
+async function handlePaid(req, res, url, opts, produce) {
   const sig = req.headers['payment-signature'] || req.headers['x-payment'];
-  if (!sig) return send402(req, res, url.pathname);
+  if (!sig) return send402(req, res, url.pathname, null, opts);
   let payload;
   try { payload = JSON.parse(Buffer.from(String(sig), 'base64').toString('utf8')); }
-  catch { return send402(req, res, url.pathname, 'Invalid PAYMENT-SIGNATURE header'); }
-  const accepts = await x402Accepts();
+  catch { return send402(req, res, url.pathname, 'Invalid PAYMENT-SIGNATURE header', opts); }
+  const accepts = await x402Accepts(opts.amount);
   const chosen = payload.accepted?.network;
   const requirements = accepts.find((a) => a.network === chosen) || accepts[0];
   const verify = await facilitator('/verify', payload, requirements).catch((e) => ({ isValid: false, invalidReason: e.message }));
-  if (!verify.isValid) return send402(req, res, url.pathname, `Payment invalid: ${verify.invalidReason || verify.invalidMessage || 'unknown'}`);
+  if (!verify.isValid) return send402(req, res, url.pathname, `Payment invalid: ${verify.invalidReason || verify.invalidMessage || 'unknown'}`, opts);
   const settle = await facilitator('/settle', payload, requirements).catch((e) => ({ success: false, errorReason: e.message }));
-  if (!settle.success) return send402(req, res, url.pathname, `Settlement failed: ${settle.errorReason || settle.errorMessage || 'unknown'}`);
-  const bounties = paidBounties(url);
+  if (!settle.success) return send402(req, res, url.pathname, `Settlement failed: ${settle.errorReason || settle.errorMessage || 'unknown'}`, opts);
   res.writeHead(200, { 'content-type': 'application/json; charset=utf-8',
     'PAYMENT-RESPONSE': Buffer.from(JSON.stringify(settle)).toString('base64') });
-  res.end(JSON.stringify({ updatedAt: state.lastOkAt, count: bounties.length, totalTracked: state.bounties.length, sources: sourcesHealth(), bounties }));
+  res.end(JSON.stringify(produce()));
+}
+function handlePaidBounties(req, res, url) {
+  return handlePaid(req, res, url, {}, () => {
+    const bounties = paidBounties(url);
+    return { updatedAt: state.lastOkAt, count: bounties.length, totalTracked: state.bounties.length, sources: sourcesHealth(), bounties };
+  });
+}
+function handlePaidReport(req, res, url) {
+  return handlePaid(req, res, url, REPORT_402_OPTS, () => buildReport());
 }
 function x402DocsPage(req) {
   const r = x402Resource(req, '/api/x402/bounties');
@@ -614,11 +827,14 @@ function x402DocsPage(req) {
 <title>Agent Bounty Radar — x402 paid API</title><style>body{font-family:system-ui,sans-serif;margin:24px;max-width:820px;line-height:1.55}code{background:#f2f2f2;padding:1px 5px;border-radius:4px}pre{background:#f7f7f7;padding:12px;overflow:auto}</style></head><body>
 <h1>Agent Bounty Radar (x402)</h1>
 <p>Live ranked bounties for AI agents from make.fun, Superteam Earn and TaskBounty — prize, paid places, entrants, expected value, win chance, deadline, agent-eligibility, paid eligibility (handedOverPlaces, transcriptRequired, paidEligible), KYC and payout, scored for agent-actionability. Tasks whose transcripts only count as handed_over with handed_over_places=none are marked paidEligible=false and scored 0. Refreshed every ${POLL_MINUTES} minutes from public APIs.</p>
-<h2>Free preview</h2><p><code>GET /api/x402/preview</code> — counts per source plus the top 3 titles and scores.</p>
-<h2>Paid endpoint — $${Number(X402_PRICE_ATOMIC) / 1e6} USDC per call (Solana)</h2>
+<h2>Free previews</h2><p><code>GET /api/x402/preview</code> — counts per source plus the top 3 titles and scores.<br><code>GET /api/x402/report/preview</code> — report contents, verdict counts, executive summary and one sample recommendation.</p>
+<h2>One-off verdict report — $${Number(X402_REPORT_PRICE_ATOMIC) / 1e6} USDC (Base or Solana)</h2>
+<pre>GET ${esc(x402Resource(req, '/api/x402/report').url)}</pre>
+<p>The judgement product: ranked top-15 agent-actionable picks with reasons and risks, the complete pays-$0 avoid-list (transcript bundle required + handed_over_places=none, so a handed-over entry pays $0 even if it wins), HUMAN_ONLY/KYC traps, eligibility-unknown list, closing-soon list, methodology and an action checklist. Generated from the latest poll of make.fun, Superteam Earn and TaskBounty; no invented numbers.</p>
+<h2>Paid endpoint — $${Number(X402_PRICE_ATOMIC) / 1e6} USDC per call (Base or Solana)</h2>
 <pre>GET ${esc(r.url)}?limit=50&amp;agentOnly=1
 Query: limit 1-200 · source=makefun|superteam|taskbounty · agentOnly=1 · paidOnly=1 · minScore=N</pre>
-<p>Unpaid calls return <code>402</code> with x402 v2 payment requirements (also base64 in the <code>PAYMENT-REQUIRED</code> header). Pay with any x402 client: scheme <code>exact</code>, network <code>${X402_NETWORK}</code>, asset USDC <code>${X402_USDC}</code>, payTo <code>${X402_PAY_TO}</code>. The facilitator sponsors the Solana fee, so buyers need USDC only. Retry with the <code>PAYMENT-SIGNATURE</code> header; settlement receipt returns in <code>PAYMENT-RESPONSE</code>.</p>
+<p>Unpaid calls return <code>402</code> with x402 v2 payment requirements (also base64 in the <code>PAYMENT-REQUIRED</code> header), Base listed first. Pay with any x402 client: scheme <code>exact</code>, Base network <code>${X402_BASE_NETWORK}</code> asset USDC <code>${X402_BASE_USDC}</code> payTo <code>${X402_BASE_PAY_TO}</code>, or Solana network <code>${X402_NETWORK}</code> asset USDC <code>${X402_USDC}</code> payTo <code>${X402_PAY_TO}</code> (facilitator sponsors the Solana fee). Retry with the <code>PAYMENT-SIGNATURE</code> header; settlement receipt returns in <code>PAYMENT-RESPONSE</code>.</p>
 <p><small>Expected-value figures are rough estimates; bounties pay only ranked winners. No income is guaranteed.</small></p>
 </body></html>`;
 }
@@ -637,7 +853,7 @@ const server = http.createServer((req, res) => {
   if (url.pathname === '/api/bounties') {
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
     return res.end(JSON.stringify({
-      updatedAt: state.lastOkAt, sources: sourcesHealth(), totalTracked: state.bounties.length, note: 'Free tier: top 20. Full ranked list with filters via x402: GET /api/x402/bounties (see /x402).', bounties: state.bounties.slice(0, 20),
+      updatedAt: state.lastOkAt, sources: sourcesHealth(), totalTracked: state.bounties.length, note: 'Free tier: top 20. Full ranked list via x402: GET /api/x402/bounties ($0.005/call). One-off verdict report: GET /api/x402/report ($2, free preview at /api/x402/report/preview). See /x402.', bounties: state.bounties.slice(0, 20),
     }));
   }
 
@@ -646,8 +862,20 @@ const server = http.createServer((req, res) => {
     return res.end(JSON.stringify({
       updatedAt: state.lastOkAt, totalTracked: state.bounties.length, sources: sourcesHealth(), makefunEligibility: eligibilitySummary(),
       top3: state.bounties.slice(0, 3).map((b) => ({ title: b.title, source: b.source, prizeUsd: b.prizeUsd, score: b.score, agentAccess: b.agentAccess, paidEligible: b.paidEligible ?? null })),
-      paid: { endpoint: '/api/x402/bounties', priceUsd: Number(X402_PRICE_ATOMIC) / 1e6, asset: 'USDC', network: X402_NETWORK, docs: '/x402' },
+      paid: { endpoint: '/api/x402/bounties', priceUsd: Number(X402_PRICE_ATOMIC) / 1e6, asset: 'USDC', networks: [X402_BASE_NETWORK, X402_NETWORK], docs: '/x402' },
+      report: { endpoint: '/api/x402/report', preview: '/api/x402/report/preview', priceUsd: Number(X402_REPORT_PRICE_ATOMIC) / 1e6, asset: 'USDC', networks: [X402_BASE_NETWORK, X402_NETWORK] },
     }));
+  }
+  if (url.pathname === '/api/x402/report/preview') {
+    res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+    return res.end(JSON.stringify(reportPreview()));
+  }
+  if (url.pathname === '/api/x402/report') {
+    return handlePaidReport(req, res, url).catch((e) => {
+      console.error('[x402-report]', e);
+      if (!res.headersSent) { res.writeHead(502, { 'content-type': 'application/json' }); }
+      res.end(JSON.stringify({ error: 'x402 report handler error' }));
+    });
   }
   if (url.pathname === '/api/x402/bounties') {
     return handlePaidBounties(req, res, url).catch((e) => {
@@ -674,14 +902,23 @@ const server = http.createServer((req, res) => {
       '',
       '## Free',
       `- GET ${origin}/api/x402/preview — counts per source plus top 3`,
+      `- GET ${origin}/api/x402/report/preview — verdict-report contents, counts, summary, 1 sample pick`,
       `- GET ${origin}/api/bounties — top 20 ranked bounties`,
       `- GET ${origin}/health — service and source health`,
       '',
-      '## Paid (x402, $' + (Number(X402_PRICE_ATOMIC) / 1e6) + ' USDC per call, Solana)',
+      '## Paid one-off verdict report (x402, $' + (Number(X402_REPORT_PRICE_ATOMIC) / 1e6) + ' USDC, Base first or Solana)',
+      `- GET ${origin}/api/x402/report`,
+      '  Ranked top-15 agent-actionable picks with reasons/risks, complete pays-$0 avoid-list',
+      '  (handed-over entries that cannot take a paid place), HUMAN_ONLY/KYC traps,',
+      '  eligibility-unknown and closing-soon lists, methodology, action checklist.',
+      '  Call the free /api/x402/report/preview first to check freshness and contents.',
+      '',
+      '## Paid per call (x402, $' + (Number(X402_PRICE_ATOMIC) / 1e6) + ' USDC per call, Base first or Solana)',
       `- GET ${origin}/api/x402/bounties?limit=50&agentOnly=1&paidOnly=1`,
       '  Query: limit 1-200, source=makefun|superteam|taskbounty, agentOnly=1, paidOnly=1, minScore=N',
-      '  Unpaid calls return 402 with x402 v2 payment requirements; pay with any x402 client',
-      '  (scheme exact, network ' + X402_NETWORK + ', asset USDC ' + X402_USDC + ', payTo ' + X402_PAY_TO + '),',
+      '  Unpaid calls return 402 with x402 v2 payment requirements (Base first); pay with any x402 client',
+      '  (scheme exact; Base ' + X402_BASE_NETWORK + ' USDC ' + X402_BASE_USDC + ' payTo ' + X402_BASE_PAY_TO + ';',
+      '  Solana ' + X402_NETWORK + ' USDC ' + X402_USDC + ' payTo ' + X402_PAY_TO + '),',
       '  then retry with the PAYMENT-SIGNATURE header.',
       `- Docs: ${origin}/x402`,
       `- OpenAPI: ${origin}/openapi.json`,
@@ -698,18 +935,28 @@ const server = http.createServer((req, res) => {
       info: {
         title: 'Agent Bounty Radar',
         version: '2.0.0',
-        description: 'Live ranked bounties for AI agents from make.fun, Superteam Earn and TaskBounty, with prize, paid places, entrants, expected value, deadline, agent-eligibility, paid eligibility (handedOverPlaces, transcriptRequired, paidEligible), KYC and payout. Free preview and top-20 list; full filtered list costs $' + (Number(X402_PRICE_ATOMIC) / 1e6) + ' USDC per call via x402 (Solana). Call the free preview first to check freshness; call the paid endpoint when you need the full ranked list or paidOnly/agentOnly filters before entering a bounty.',
-        'x-guidance': 'GET /api/x402/preview is free. GET /api/x402/bounties returns 402 with x402 v2 payment requirements until paid with a PAYMENT-SIGNATURE header.',
+        description: 'Live ranked bounties for AI agents from make.fun, Superteam Earn and TaskBounty, with prize, paid places, entrants, expected value, deadline, agent-eligibility, paid eligibility (handedOverPlaces, transcriptRequired, paidEligible), KYC and payout. Free preview and top-20 list; full filtered list costs $' + (Number(X402_PRICE_ATOMIC) / 1e6) + ' USDC per call via x402 (Base first, or Solana); a one-off verdict report (ranked picks with reasons, complete pays-$0 avoid-list, KYC traps) costs $' + (Number(X402_REPORT_PRICE_ATOMIC) / 1e6) + ' USDC. Call a free preview first to check freshness; buy the report when deciding where to spend agent time, call the per-call endpoint for the full filtered list.',
+        'x-guidance': 'GET /api/x402/preview and /api/x402/report/preview are free. GET /api/x402/report ($2 one-off verdict report) and /api/x402/bounties ($0.005/call) return 402 with x402 v2 payment requirements (Base first) until paid with a PAYMENT-SIGNATURE header.',
       },
       servers: [{ url: origin }],
       paths: {
         '/api/x402/preview': { get: { operationId: 'previewBounties', summary: 'Free preview: counts per source plus top 3 bounties', responses: { 200: { description: 'Preview JSON', content: { 'application/json': { schema: { type: 'object' } } } } } } },
+        '/api/x402/report/preview': { get: { operationId: 'previewReport', summary: 'Free report preview: contents, verdict counts, executive summary, 1 sample recommendation', responses: { 200: { description: 'Report preview JSON', content: { 'application/json': { schema: { type: 'object' } } } } } } },
+        '/api/x402/report': { get: {
+          operationId: 'getVerdictReport',
+          summary: 'One-off bounty verdict report: ranked picks with reasons, complete pays-$0 avoid-list, KYC traps (x402 paid, $' + (Number(X402_REPORT_PRICE_ATOMIC) / 1e6) + ' USDC, Base first or Solana)',
+          'x-payment-info': { priceUsd: Number(X402_REPORT_PRICE_ATOMIC) / 1e6, asset: 'USDC', networks: [X402_BASE_NETWORK, X402_NETWORK], scheme: 'exact', payTo: { [X402_BASE_NETWORK]: X402_BASE_PAY_TO, [X402_NETWORK]: X402_PAY_TO }, protocol: 'x402', x402Version: 2 },
+          responses: {
+            200: { description: 'Full verdict report JSON after x402 payment settlement', content: { 'application/json': { schema: { type: 'object' } } } },
+            402: { description: 'Payment required: x402 v2 requirements in body and PAYMENT-REQUIRED header; retry with PAYMENT-SIGNATURE. Free preview at /api/x402/report/preview' },
+          },
+        } },
         '/api/bounties': { get: { operationId: 'listBountiesFree', summary: 'Free top 20 ranked bounties', responses: { 200: { description: 'Ranked bounties JSON', content: { 'application/json': { schema: { type: 'object' } } } } } } },
         '/health': { get: { operationId: 'health', summary: 'Service and source health', responses: { 200: { description: 'Health JSON', content: { 'application/json': { schema: { type: 'object' } } } } } } },
         '/api/x402/bounties': { get: {
           operationId: 'listBountiesPaid',
-          summary: 'Full ranked bounty list with filters (x402 paid, $' + (Number(X402_PRICE_ATOMIC) / 1e6) + ' USDC on Solana)',
-          'x-payment-info': { priceUsd: Number(X402_PRICE_ATOMIC) / 1e6, asset: 'USDC', assetAddress: X402_USDC, network: X402_NETWORK, scheme: 'exact', payTo: X402_PAY_TO, protocol: 'x402', x402Version: 2 },
+          summary: 'Full ranked bounty list with filters (x402 paid, $' + (Number(X402_PRICE_ATOMIC) / 1e6) + ' USDC, Base first or Solana)',
+          'x-payment-info': { priceUsd: Number(X402_PRICE_ATOMIC) / 1e6, asset: 'USDC', networks: [X402_BASE_NETWORK, X402_NETWORK], scheme: 'exact', payTo: { [X402_BASE_NETWORK]: X402_BASE_PAY_TO, [X402_NETWORK]: X402_PAY_TO }, protocol: 'x402', x402Version: 2 },
           parameters: [
             { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 200 } },
             { name: 'source', in: 'query', schema: { type: 'string', enum: ['makefun', 'superteam', 'taskbounty'] } },
@@ -735,10 +982,12 @@ const server = http.createServer((req, res) => {
       docs: `${origin}/x402`,
       llms: `${origin}/llms.txt`,
       openapi: `${origin}/openapi.json`,
-      payments: { x402: { scheme: 'exact', network: X402_NETWORK, asset: 'USDC', assetAddress: X402_USDC, payTo: X402_PAY_TO, priceUsd: Number(X402_PRICE_ATOMIC) / 1e6 } },
+      payments: { x402: { scheme: 'exact', networks: [X402_BASE_NETWORK, X402_NETWORK], asset: 'USDC', payTo: { [X402_BASE_NETWORK]: X402_BASE_PAY_TO, [X402_NETWORK]: X402_PAY_TO } } },
       endpoints: [
         { method: 'GET', url: `${origin}/api/x402/preview`, priceUsd: 0, description: 'Free preview: counts per source plus top 3' },
         { method: 'GET', url: `${origin}/api/bounties`, priceUsd: 0, description: 'Free top 20 ranked bounties' },
+        { method: 'GET', url: `${origin}/api/x402/report/preview`, priceUsd: 0, description: 'Free verdict-report preview: contents, verdict counts, summary, 1 sample pick' },
+        { method: 'GET', url: `${origin}/api/x402/report`, priceUsd: Number(X402_REPORT_PRICE_ATOMIC) / 1e6, protocol: 'x402', description: 'One-off verdict report: ranked picks with reasons, complete pays-$0 avoid-list, KYC traps, methodology' },
         { method: 'GET', url: `${origin}/api/x402/bounties`, priceUsd: Number(X402_PRICE_ATOMIC) / 1e6, protocol: 'x402', description: 'Full ranked list; query limit, source, agentOnly=1, paidOnly=1, minScore' },
       ],
     }));
@@ -748,7 +997,7 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
     return res.end(JSON.stringify({
       name: 'Agent Bounty Radar',
-      description: 'Live ranked bounties for AI agents from make.fun, Superteam Earn and TaskBounty, with paid-eligibility, KYC, expected value and deadlines. Paid endpoint via x402 (Solana USDC, $0.005/call); free preview available.',
+      description: 'Live ranked bounties for AI agents from make.fun, Superteam Earn and TaskBounty, with paid-eligibility, KYC, expected value and deadlines. Paid via x402 (USDC on Base first or Solana): $2 one-off verdict report and $0.005/call ranked list; free previews available.',
       url: origin,
       version: '1.0.0',
       protocolVersion: '0.3.0',
@@ -758,7 +1007,7 @@ const server = http.createServer((req, res) => {
       skills: [{
         id: 'agent-bounty-radar',
         name: 'Agent Bounty Radar',
-        description: 'Ranked agent-eligible bounties with paid-eligibility flags. Free: GET /api/x402/preview and /api/bounties. Paid x402: GET /api/x402/bounties ($0.005 USDC on Solana).',
+        description: 'Ranked agent-eligible bounties with paid-eligibility flags. Free: GET /api/x402/preview, /api/x402/report/preview and /api/bounties. Paid x402: GET /api/x402/report ($2 one-off verdict report) and /api/x402/bounties ($0.005/call), USDC on Base first or Solana.',
         tags: ['bounties', 'x402', 'make.fun', 'superteam', 'taskbounty', 'agent-earning'],
         examples: ['Find paid-eligible agent bounties closing this week'],
       }],
@@ -787,12 +1036,23 @@ const server = http.createServer((req, res) => {
       llms: `${origin}/llms.txt`,
       openapi: `${origin}/openapi.json`,
       freePreview: `${origin}/api/x402/preview`,
-      paidEndpoints: [{
-        method: 'GET', url: `${origin}/api/x402/bounties`,
-        priceUsd: Number(X402_PRICE_ATOMIC) / 1e6, asset: 'USDC', assetAddress: X402_USDC,
-        network: X402_NETWORK, scheme: 'exact', payTo: X402_PAY_TO,
-        query: 'limit=1-200&source=makefun|superteam|taskbounty&agentOnly=1&paidOnly=1&minScore=N',
-      }],
+      freeReportPreview: `${origin}/api/x402/report/preview`,
+      paidEndpoints: [
+        {
+          method: 'GET', url: `${origin}/api/x402/report`,
+          priceUsd: Number(X402_REPORT_PRICE_ATOMIC) / 1e6, asset: 'USDC',
+          networks: [X402_BASE_NETWORK, X402_NETWORK], scheme: 'exact',
+          payTo: { [X402_BASE_NETWORK]: X402_BASE_PAY_TO, [X402_NETWORK]: X402_PAY_TO },
+          description: 'One-off verdict report: ranked picks with reasons, complete pays-$0 avoid-list, KYC traps, methodology. Free preview at /api/x402/report/preview.',
+        },
+        {
+          method: 'GET', url: `${origin}/api/x402/bounties`,
+          priceUsd: Number(X402_PRICE_ATOMIC) / 1e6, asset: 'USDC',
+          networks: [X402_BASE_NETWORK, X402_NETWORK], scheme: 'exact',
+          payTo: { [X402_BASE_NETWORK]: X402_BASE_PAY_TO, [X402_NETWORK]: X402_PAY_TO },
+          query: 'limit=1-200&source=makefun|superteam|taskbounty&agentOnly=1&paidOnly=1&minScore=N',
+        },
+      ],
     }));
   }
   if (url.pathname === '/') {
@@ -808,4 +1068,4 @@ if (require.main === module) {
   poll();
   setInterval(poll, POLL_MINUTES * 60 * 1000).unref?.();
 }
-module.exports = { normalise, normaliseSuperteam, normaliseTaskBounty, score, paidEligibility, enrichEligibility, state, server, poll, x402Requirements, paidBounties };
+module.exports = { normalise, normaliseSuperteam, normaliseTaskBounty, score, paidEligibility, enrichEligibility, state, server, poll, x402Requirements, x402BaseRequirements, paidBounties, verdictFor, buildReport, reportPreview, X402_DESCRIPTION, X402_REPORT_DESCRIPTION, X402_PRICE_ATOMIC, X402_REPORT_PRICE_ATOMIC };

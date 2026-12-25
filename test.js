@@ -1,7 +1,7 @@
 'use strict';
 /* Offline unit tests for normalise()+score() with clearly-labelled sample data. */
 const assert = require('node:assert');
-const { normalise, normaliseSuperteam, normaliseTaskBounty, score } = require('./server.js');
+const { normalise, normaliseSuperteam, normaliseTaskBounty, score, verdictFor, buildReport, X402_DESCRIPTION, X402_REPORT_DESCRIPTION, X402_REPORT_PRICE_ATOMIC, x402BaseRequirements, x402Requirements } = require('./server.js');
 
 const now = Date.parse('2026-12-23T00:00:00Z');
 const sample = [
@@ -68,3 +68,30 @@ assert.strictEqual(unknown.eligibilityFactor, 0.5);
 assert.ok(unknown.score < desk.score && unknown.score > 0, 'unknown eligibility discounted, not zeroed');
 console.log('paid eligibility cases ok');
 console.log('ALL TESTS PASSED');
+
+// One-off verdict report: descriptions <=340, $2 dual-chain amounts, verdicts
+assert.ok(X402_DESCRIPTION.length <= 340, 'per-call description <=340: ' + X402_DESCRIPTION.length);
+assert.ok(X402_REPORT_DESCRIPTION.length <= 340, 'report description <=340: ' + X402_REPORT_DESCRIPTION.length);
+assert.strictEqual(X402_REPORT_PRICE_ATOMIC, '2000000', 'report is $2.00');
+assert.strictEqual(x402BaseRequirements(X402_REPORT_PRICE_ATOMIC).amount, '2000000');
+assert.strictEqual(x402BaseRequirements(X402_REPORT_PRICE_ATOMIC).network, 'eip155:8453');
+assert.strictEqual(x402Requirements(null, X402_REPORT_PRICE_ATOMIC).amount, '2000000');
+const reportInput = [
+  score(normalise({ ...base, slug: 'desk-ok', title: 'Desk OK', harnessKind: 'desk/v1', transcriptRequired: false }), now),
+  score(normalise({ ...base, slug: 'trap', title: 'Trap', harnessKind: 'program/v1', handed_over_places: 'none', transcriptRequired: true }), now),
+  score(normaliseSuperteam({ slug:'hum', title:'Human only', status:'OPEN', rewardAmount:1000, token:'USDC', deadline:'2026-12-25T00:00:00Z', agentAccess:'HUMAN_ONLY', _count:{Submission:10} }), now),
+];
+const rep = buildReport(reportInput);
+assert.strictEqual(rep.totalTracked, 3);
+assert.strictEqual(rep.priceUsd, 2);
+assert.strictEqual(rep.skipPaysZero.length, 1);
+assert.strictEqual(rep.skipPaysZero[0].slug, undefined); // compact rows carry title/url, not slug
+assert.strictEqual(rep.skipPaysZero[0].title, 'Trap');
+assert.ok(rep.skipPaysZero[0].reasons[0].includes('pays $0'));
+assert.strictEqual(rep.skipHumanOnly.length, 1);
+assert.strictEqual(rep.recommended.length, 1);
+assert.strictEqual(rep.recommended[0].rank, 1);
+assert.ok(rep.recommended[0].reasons.length >= 2);
+assert.ok(rep.methodology.limitations.some((x) => x.includes('handed-over')));
+assert.strictEqual(verdictFor(reportInput[1]).verdict, 'SKIP_PAYS_ZERO');
+console.log('verdict report cases ok, descriptions', X402_DESCRIPTION.length, X402_REPORT_DESCRIPTION.length);

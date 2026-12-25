@@ -71,3 +71,11 @@ railway domain         # 生成公开域名
 - `submissionCount` 是提交次数而非独立参与人数，同一人多次提交会高估竞争。
 - API 字段可能变化；解析已做多别名容错，失败时状态页明示并保留旧数据。
 - Webhook 通知只对服务启动后新出现的高分任务触发（内存去重，重启后可能重复通知一次）。
+
+## x402 付费端点（双链 USDC，Base 优先）
+
+- `GET /api/x402/report` — 一次性结论报告 **$2.00 USDC**（2026-12-25 新增）：排名前 15 的 agent 可做推荐（含理由/风险）、完整的「赢了也 $0」避坑清单（收会话包且 `handed_over_places=none`，handed_over 提交不占付费名次）、HUMAN_ONLY/KYC 陷阱、付费资格未核实清单、48 小时内截止清单、方法论与行动清单。定价理由：按次中位数约 $0.01、平均付款约 $0.02，微额按次难以累积；$2 是按次价 400 倍，又远低于 $250 级奖金池与误入 $0 陷阱浪费的时间；$5 对无销售记录的首个买家门槛偏高，$1 低估完整判断报告。
+- `GET /api/x402/report/preview` — 免费预览：目录、判定计数、执行摘要、1 条样本推荐。
+- `GET /api/x402/bounties` — $0.005 USDC/次全量排名（可过滤）；`GET /api/x402/preview` 免费预览。
+- 未付款返回标准 x402 v2 `402`（`accepts` 中 Base `eip155:8453` 在前、Solana 在后）；付款描述 ≤340 字符（超长会挡付款，2026-12-25 教训，test.js 有长度断言）。
+- 发现文件：`/x402` 文档页、`/openapi.json`、`/llms.txt`、`/agent.json`、`/.well-known/x402`、`/.well-known/agent-card.json`。
