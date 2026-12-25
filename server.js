@@ -233,6 +233,48 @@ async function enrichEligibility(items) {
   }
   return items;
 }
+/* After a restart the requirements cache is cold and a single poll only
+ * verifies REQ_PER_POLL slugs, which would leave the verdict report's
+ * pays-$0 avoid-list incomplete for ~5 polls. Fill the rest in the
+ * background at 5 requests / 6s (~50/min, under make.fun's published
+ * 60/min unauthenticated limit), re-scoring as batches land. The poll
+ * itself stays fast; this never blocks serving. */
+let enrichBgRunning = false;
+async function enrichRemainingBackground() {
+  if (enrichBgRunning) return;
+  enrichBgRunning = true;
+  try {
+    for (;;) {
+      const now = Date.now();
+      const items = state.sources.makefun.items;
+      const todo = items.filter((b) => b.slug
+        && !(reqCache.get(b.slug) && now - reqCache.get(b.slug).at < REQ_TTL_MS))
+        .slice(0, 5);
+      if (!todo.length) break;
+      await Promise.all(todo.map(async (b) => {
+        try { reqCache.set(b.slug, await fetchRequirements(b.slug)); }
+        catch (e) {
+          // Cache a null result briefly so one bad slug cannot spin the loop.
+          reqCache.set(b.slug, { handedOverPlaces: null, transcriptRequired: null, at: Date.now() - REQ_TTL_MS + 10 * 60 * 1000 });
+          console.warn(`[requirements-bg:${b.slug}]`, e.message);
+        }
+      }));
+      for (const b of items) {
+        const cached = b.slug && reqCache.get(b.slug);
+        if (cached) {
+          if (b.handedOverPlaces == null) b.handedOverPlaces = cached.handedOverPlaces;
+          if (b.transcriptRequired == null) b.transcriptRequired = cached.transcriptRequired;
+        }
+        Object.assign(b, paidEligibility(b));
+        b.note = ELIGIBILITY_NOTE[b.paidEligibility] || null;
+      }
+      const all = Object.values(state.sources).flatMap((x) => x.items);
+      state.bounties = all.map((b) => score(b)).sort((a, b) => b.score - a.score);
+      await new Promise((r) => setTimeout(r, 6000));
+    }
+    console.log('[requirements-bg] eligibility cache warm:', JSON.stringify(eligibilitySummary()));
+  } finally { enrichBgRunning = false; }
+}
 async function fetchMakefun() {
   let items = [];
   let cursor = null;
@@ -407,6 +449,7 @@ async function poll() {
   state.lastError = errors.length ? errors.join(' | ') : null;
   const counts = Object.entries(state.sources).map(([k, s]) => `${k}=${s.count}${s.ok ? '' : '(stale)'}`).join(' ');
   console.log(`[poll] ${counts} top: ${scored[0] ? `${scored[0].title} [${scored[0].source}] score=${scored[0].score}` : 'none'}`);
+  enrichRemainingBackground().catch((e) => console.warn('[requirements-bg]', e.message));
   if (DATA_FILE) {
     try { fs.writeFileSync(DATA_FILE, JSON.stringify({ updatedAt: state.lastOkAt, bounties: scored }, null, 2)); }
     catch (e) { console.warn('[persist]', e.message); }
