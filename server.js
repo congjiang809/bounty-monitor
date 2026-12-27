@@ -1076,6 +1076,11 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
     return res.end(hash);
   }
+  if (url.pathname === '/.well-known/iamai-verify.txt') {
+    // iamai.markets seller domain verification (public token, re-checked every 30 days).
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+    return res.end('iamai-VewnKoioFLwkZFAhuHQczcHT');
+  }
   if (url.pathname === '/.well-known/x402') {
     const origin = x402Resource(req, '').url.replace(/\/$/, '');
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
