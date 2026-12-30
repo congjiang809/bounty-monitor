@@ -911,7 +911,7 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
     return res.end(JSON.stringify({
       updatedAt: state.lastOkAt, totalTracked: state.bounties.length, sources: sourcesHealth(), makefunEligibility: eligibilitySummary(),
-      top3: state.bounties.filter((b) => b.agentAccess !== 'HUMAN_ONLY' && b.paidEligible !== false).slice(0, 3).map((b) => ({ title: b.title, source: b.source, prizeUsd: b.prizeUsd, score: b.score, agentAccess: b.agentAccess, paidEligible: b.paidEligible ?? null })),
+      top3: state.bounties.filter((b) => b.agentAccess !== 'HUMAN_ONLY' && b.paidEligible !== false && b.score > 0 && (b.hoursLeft == null || b.hoursLeft > 0)).slice(0, 3).map((b) => ({ title: b.title, source: b.source, prizeUsd: b.prizeUsd, score: b.score, closesAt: b.closesAt ?? null, hoursLeft: b.hoursLeft ?? null, agentAccess: b.agentAccess, paidEligible: b.paidEligible ?? null })),
       paid: { endpoint: '/api/x402/bounties', priceUsd: Number(X402_PRICE_ATOMIC) / 1e6, asset: 'USDC', networks: [X402_BASE_NETWORK, X402_NETWORK], docs: '/x402' },
       report: { endpoint: '/api/x402/report', preview: '/api/x402/report/preview', priceUsd: Number(X402_REPORT_PRICE_ATOMIC) / 1e6, asset: 'USDC', networks: [X402_BASE_NETWORK, X402_NETWORK] },
     }));
