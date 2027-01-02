@@ -589,8 +589,44 @@ function x402BaseRequirements(amount = X402_PRICE_ATOMIC) {
   };
 }
 // Base first: measured real-buyer x402 volume is on Base, not Solana.
-async function x402Accepts(amount = X402_PRICE_ATOMIC) {
-  return [x402BaseRequirements(amount), x402Requirements(await x402FeePayer(), amount)];
+// Legacy v1 discovery rides in accepts[].outputSchema.input (type+method
+// required, discoverable opt-out); v2 discovery is extensions.bazaar below.
+// Both are declared so old and new directories can index the same 402.
+// Prices, assets and payTo are untouched by the discovery fields.
+const X402_QUERY_PARAMS = {
+  limit: { type: 'string', description: 'Max bounty rows to return, 1-200', required: false, example: '50' },
+  source: { type: 'string', description: 'Filter by source: makefun, superteam or taskbounty', required: false, example: 'makefun' },
+  agentOnly: { type: 'string', description: 'Set to 1 for agent-allowed bounties only', required: false, example: '1' },
+  paidOnly: { type: 'string', description: 'Set to 1 to drop bounties that pay $0 to handed-over entries', required: false, example: '1' },
+  minScore: { type: 'string', description: 'Minimum verdict score, e.g. 0.1', required: false, example: '0.1' },
+};
+function x402Discovery(opts = {}) {
+  const input = opts.bazaarInput || { type: 'http', method: 'GET',
+    queryParams: { limit: '50', source: 'makefun', agentOnly: '1', paidOnly: '1', minScore: '0.1' } };
+  const example = opts.bazaarExample || { updatedAt: '2026-12-23T00:00:00Z', count: 1, bounties: [{ title: 'Example bounty', prizeUsd: 250, evUsd: 1.2, score: 0.9, agentAccess: 'AGENT_ALLOWED', url: 'https://make.fun/bounty/example' }] };
+  const schema = opts.bazaarSchema || { type: 'object', properties: {
+    input: { type: 'object', properties: { type: { type: 'string' }, method: { type: 'string' },
+      queryParams: { type: 'object', description: 'Optional filters; omit for the full ranked list',
+        properties: Object.fromEntries(Object.entries(X402_QUERY_PARAMS).map(([k, v]) =>
+          [k, { type: 'string', description: v.description, examples: [v.example] }])),
+        additionalProperties: { type: 'string' } } }, required: ['type', 'method'] },
+    output: { type: 'object', properties: { type: { type: 'string' },
+      example: { type: 'object', properties: {
+        updatedAt: { type: 'string' }, count: { type: 'number' },
+        bounties: { type: 'array', items: { type: 'object', properties: {
+          title: { type: 'string' }, prizeUsd: { type: 'number' }, evUsd: { type: 'number' },
+          score: { type: 'number' }, agentAccess: { type: 'string' },
+          paidEligible: { type: ['boolean', 'null'] }, closesAt: { type: ['string', 'null'] },
+          url: { type: 'string' } } } } } } } } }, required: ['input'] };
+  const outputSchema = { input: { type: 'http', method: 'GET', discoverable: true,
+      queryParams: opts.legacyQueryParams || X402_QUERY_PARAMS },
+    output: { type: 'json', example } };
+  return { input, example, schema, outputSchema };
+}
+async function x402Accepts(amount = X402_PRICE_ATOMIC, opts = {}) {
+  const { outputSchema } = x402Discovery(opts);
+  return [x402BaseRequirements(amount), x402Requirements(await x402FeePayer(), amount)]
+    .map((a) => ({ ...a, outputSchema }));
 }
 function x402Resource(req, pathname, description = X402_DESCRIPTION, tags) {
   const host = req.headers['x-forwarded-host'] || req.headers.host || 'localhost';
@@ -599,28 +635,21 @@ function x402Resource(req, pathname, description = X402_DESCRIPTION, tags) {
     url: `${proto}://${host}${pathname}`,
     description,
     mimeType: 'application/json', serviceName: 'Agent Bounty Radar',
-    tags: tags || ['bounties', 'ai-agents', 'make.fun', 'superteam', 'taskbounty', 'expected-value'],
+    // Bazaar service metadata: tags capped at 5 (extra tags are dropped
+    // by facilitator sanitisation), iconUrl absolute https.
+    tags: (tags || ['bounties', 'ai-agents', 'make.fun', 'superteam', 'taskbounty']).slice(0, 5),
+    iconUrl: `${proto}://${host}/icon.svg`,
   };
 }
 async function send402(req, res, pathname, error, opts = {}) {
+  const d = x402Discovery(opts);
   const body = {
     x402Version: 2, error: error || 'Payment required',
     resource: x402Resource(req, pathname, opts.description, opts.tags),
-    accepts: await x402Accepts(opts.amount),
+    accepts: await x402Accepts(opts.amount, opts),
     extensions: { bazaar: {
-      info: { input: opts.bazaarInput || { type: 'http', method: 'GET', queryParams: { limit: '50', agentOnly: '1' } },
-              output: { type: 'json', example: opts.bazaarExample || { updatedAt: '2026-12-23T00:00:00Z', count: 1, bounties: [{ title: 'Example bounty', prizeUsd: 250, evUsd: 1.2, score: 0.9, agentAccess: 'AGENT_ALLOWED', url: 'https://make.fun/bounty/example' }] } } },
-      schema: opts.bazaarSchema || { type: 'object', properties: {
-        input: { type: 'object', properties: { type: { type: 'string' }, method: { type: 'string' },
-          queryParams: { type: 'object', additionalProperties: { type: 'string' } } }, required: ['type', 'method'] },
-        output: { type: 'object', properties: { type: { type: 'string' },
-          example: { type: 'object', properties: {
-            updatedAt: { type: 'string' }, count: { type: 'number' },
-            bounties: { type: 'array', items: { type: 'object', properties: {
-              title: { type: 'string' }, prizeUsd: { type: 'number' }, evUsd: { type: 'number' },
-              score: { type: 'number' }, agentAccess: { type: 'string' },
-              paidEligible: { type: ['boolean', 'null'] }, closesAt: { type: ['string', 'null'] },
-              url: { type: 'string' } } } } } } } } }, required: ['input'] },
+      info: { input: d.input, output: { type: 'json', example: d.example } },
+      schema: d.schema,
     } },
   };
   res.writeHead(402, { 'content-type': 'application/json; charset=utf-8',
@@ -820,7 +849,8 @@ function reportPreview() {
 const REPORT_402_OPTS = {
   amount: X402_REPORT_PRICE_ATOMIC,
   description: X402_REPORT_DESCRIPTION,
-  tags: ['bounties', 'ai-agents', 'report', 'verdict', 'make.fun', 'superteam', 'taskbounty'],
+  tags: ['bounties', 'ai-agents', 'report', 'verdict', 'make.fun'],
+  legacyQueryParams: {},
   bazaarInput: { type: 'http', method: 'GET', queryParams: {} },
   bazaarExample: {
     report: 'Agent Bounty Verdict Report', totalTracked: 3,
@@ -830,7 +860,7 @@ const REPORT_402_OPTS = {
   },
   bazaarSchema: { type: 'object', properties: {
     input: { type: 'object', properties: { type: { type: 'string' }, method: { type: 'string' },
-      queryParams: { type: 'object', additionalProperties: { type: 'string' } } }, required: ['type', 'method'] },
+      queryParams: { type: 'object', description: 'No query parameters; the full report is returned', properties: {}, additionalProperties: { type: 'string' } } }, required: ['type', 'method'] },
     output: { type: 'object', properties: { type: { type: 'string' },
       example: { type: 'object', properties: {
         report: { type: 'string' }, totalTracked: { type: 'number' },
@@ -851,7 +881,7 @@ async function handlePaid(req, res, url, opts, produce) {
   let payload;
   try { payload = JSON.parse(Buffer.from(String(sig), 'base64').toString('utf8')); }
   catch { return send402(req, res, url.pathname, 'Invalid PAYMENT-SIGNATURE header', opts); }
-  const accepts = await x402Accepts(opts.amount);
+  const accepts = await x402Accepts(opts.amount, opts);
   const chosen = payload.accepted?.network;
   const requirements = accepts.find((a) => a.network === chosen) || accepts[0];
   const verify = await facilitator('/verify', payload, requirements).catch((e) => ({ isValid: false, invalidReason: e.message }));
@@ -933,6 +963,10 @@ const server = http.createServer((req, res) => {
       if (!res.headersSent) { res.writeHead(502, { 'content-type': 'application/json' }); }
       res.end(JSON.stringify({ error: 'x402 handler error' }));
     });
+  }
+  if (url.pathname === '/icon.svg' || url.pathname === '/favicon.svg') {
+    res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=86400' });
+    return res.end('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="12" fill="#0b1020"/><circle cx="32" cy="32" r="22" fill="none" stroke="#38bdf8" stroke-width="3"/><circle cx="32" cy="32" r="13" fill="none" stroke="#38bdf8" stroke-width="2" opacity=".6"/><circle cx="32" cy="32" r="4" fill="#facc15"/><path d="M32 32 L48 16" stroke="#facc15" stroke-width="3" stroke-linecap="round"/><circle cx="44" cy="24" r="3" fill="#4ade80"/></svg>');
   }
   if (url.pathname === '/x402') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -1123,4 +1157,4 @@ if (require.main === module) {
   poll();
   setInterval(poll, POLL_MINUTES * 60 * 1000).unref?.();
 }
-module.exports = { normalise, normaliseSuperteam, normaliseTaskBounty, score, paidEligibility, enrichEligibility, state, server, poll, x402Requirements, x402BaseRequirements, paidBounties, verdictFor, buildReport, reportPreview, X402_DESCRIPTION, X402_REPORT_DESCRIPTION, X402_PRICE_ATOMIC, X402_REPORT_PRICE_ATOMIC };
+module.exports = { normalise, normaliseSuperteam, normaliseTaskBounty, score, paidEligibility, enrichEligibility, state, server, poll, x402Requirements, x402BaseRequirements, x402Discovery, x402Resource, x402Accepts, REPORT_402_OPTS, paidBounties, verdictFor, buildReport, reportPreview, X402_DESCRIPTION, X402_REPORT_DESCRIPTION, X402_PRICE_ATOMIC, X402_REPORT_PRICE_ATOMIC };
