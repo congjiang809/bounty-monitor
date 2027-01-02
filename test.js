@@ -95,3 +95,22 @@ assert.ok(rep.recommended[0].reasons.length >= 2);
 assert.ok(rep.methodology.limitations.some((x) => x.includes('handed-over')));
 assert.strictEqual(verdictFor(reportInput[1]).verdict, 'SKIP_PAYS_ZERO');
 console.log('verdict report cases ok, descriptions', X402_DESCRIPTION.length, X402_REPORT_DESCRIPTION.length);
+
+// Dual-directory discovery: v2 bazaar + legacy v1 outputSchema, metadata caps
+const { x402Discovery, x402Resource, REPORT_402_OPTS } = require('./server.js');
+for (const opts of [{}, REPORT_402_OPTS]) {
+  const d = x402Discovery(opts);
+  assert.strictEqual(d.outputSchema.input.type, 'http');
+  assert.strictEqual(d.outputSchema.input.method, 'GET');
+  assert.strictEqual(d.outputSchema.input.discoverable, true);
+  assert.ok(d.outputSchema.output.example, 'legacy output example present');
+  assert.strictEqual(d.input.type, 'http');
+  assert.ok(d.schema.properties.input.properties.queryParams.description, 'input description present');
+  const r = x402Resource({ headers: { host: 'example.test', 'x-forwarded-proto': 'https' } }, '/api/x402/x', 'desc', opts.tags);
+  assert.strictEqual(r.serviceName, 'Agent Bounty Radar');
+  assert.ok(r.tags.length <= 5, 'tags capped at 5: ' + r.tags);
+  assert.strictEqual(r.iconUrl, 'https://example.test/icon.svg');
+}
+assert.ok(x402Discovery({}).outputSchema.input.queryParams.limit.description.includes('1-200'));
+assert.deepStrictEqual(x402Discovery(REPORT_402_OPTS).outputSchema.input.queryParams, {});
+console.log('dual-directory discovery cases ok');
