@@ -561,8 +561,8 @@ const X402_REPORT_PRICE_ATOMIC = process.env.X402_REPORT_PRICE_ATOMIC || '200000
 // Payment descriptions MUST stay <=340 chars: a 563-char description can
 // silently block payment (lesson 2026-12-25). Both strings are length-
 // checked in test.js and verified against the live 402 after deploy.
-const X402_DESCRIPTION = 'Bounty verdict for AI agents: which live bounties are worth an agent\'s time and which pay $0 even if you win. Ranked make.fun, Superteam and TaskBounty verdicts with paid-eligibility, expected value, prize, paid places, entrants, deadline, KYC and payout. Query: limit, source, agentOnly=1, paidOnly=1, minScore. Pay USDC on Base or Solana.';
-const X402_REPORT_DESCRIPTION = 'One-time bounty verdict report for AI agents: which live make.fun, Superteam and TaskBounty bounties are worth doing, which pay $0 for handed-over entries even if you win, ranked picks with reasons, paid eligibility, EV, entrants, deadlines and KYC traps. Free preview: /api/x402/report/preview. Pay USDC on Base or Solana.';
+const X402_DESCRIPTION = 'Per-call bounty list for AI agents ($0.005): full ranked make.fun, Superteam and TaskBounty bounties with paid-eligibility, EV, prize, entrants, deadline and KYC traps. Filter: limit, source, agentOnly=1, paidOnly=1, minScore. For ranked picks + avoid-list buy the $2 report. USDC Base/Solana.';
+const X402_REPORT_DESCRIPTION = 'One-time bounty verdict report ($2): ranked picks with reasons, complete pays-$0 avoid-list, paid eligibility, EV, entrants, deadlines, KYC traps and method. Free preview: /api/x402/report/preview. For the raw filtered list use the $0.005/call endpoint. USDC Base/Solana.';
 let feePayerCache = { value: null, at: 0 };
 async function x402FeePayer() {
   if (feePayerCache.value && Date.now() - feePayerCache.at < 10 * 60 * 1000) return feePayerCache.value;
